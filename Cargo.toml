@@ -1,0 +1,9 @@
+[package]
+name = "vivofn"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[profile.release]
+strip = true
+lto = true

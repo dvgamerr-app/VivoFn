@@ -1,0 +1,15 @@
+/target/
+*.log
+*.pdb
+*.bak
+*.tmp
+.vscode/
+.idea/
+fn-session.txt
+*.bundle
+*.zip
+/Publish.cmd
+/Publish.ps1
+/dist/*
+!/dist/VivoFn-Setup-x64.msi
+!/dist/SHA256SUMS
