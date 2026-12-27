@@ -86,11 +86,27 @@ fn status(){
     }
 }
 
-fn show_result(osd:Handle, a:Action, result:Result<String,String>) {
+// Keep just the current diagnostic, without a history of key presses.
+fn diagnostic_path()->Option<std::path::PathBuf>{
+    Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+        .join("VivoFn").join("last-action.txt"))
+}
+fn diagnostic(message:&str){
+    if let Some(path)=diagnostic_path(){
+        if let Some(parent)=path.parent(){let _=std::fs::create_dir_all(parent);}
+        let _=std::fs::write(path,message);
+    }
+}
+fn last_result()->String{
+    diagnostic_path().and_then(|path|std::fs::read_to_string(path).ok())
+        .unwrap_or_default().chars().take(240).collect()
+}
+fn show_result(osd:Handle, a:Action, result:Result<String,String>, agent:bool) {
     let label=result.unwrap_or_else(|e|{
         println!("{a:?}: {e}");
-        format!("{a:?} failed - see console")
+        format!("{a:?}: {e}")
     });
+    if agent {diagnostic(&label);}
     println!("{label}");
     if !osd.is_null(){
         unsafe {
@@ -115,18 +131,22 @@ fn init_keys() -> bool {
         Err(e)=>{println!("WMI INIT: {e}"); false}
     }
 }
-fn watch(tid:u32) {
+fn watch(tid:u32,agent:bool) {
+    if agent {diagnostic("Waiting for a firmware hotkey");}
     if !init_keys() {
-        println!("INIT not confirmed. If Fn keys are silent, use CheckFn.cmd once as administrator.");
+        println!("INIT not confirmed. Check the VivoFn service and ATKACPI driver.");
     }
     let emit=|id:u32| unsafe {
         if PostThreadMessageW(tid,EVENT,id as usize,0)==0 {println!("Fn event {id:#x}: {}",io::Error::last_os_error());}
     };
     loop {
-        if let Err(e)=com::listen(emit){println!("WMI: {e}");}
-        if let Err(e)=device::listen(emit){println!("ATKACPI events: {e}");}
-        println!("Fn input unavailable. Use Ctrl+Alt shortcuts. Retrying in 60 seconds.");
-        thread::sleep(Duration::from_secs(60));
+        let wmi=com::listen(emit).err().unwrap_or_default();
+        println!("WMI: {wmi}");
+        let atk=device::listen(emit).err().unwrap_or_default();
+        let error=format!("WMI: {wmi}. ATKACPI: {atk}. Retrying in 5 seconds.");
+        if agent {diagnostic(&error);}
+        println!("{error}");
+        thread::sleep(Duration::from_secs(5));
     }
 }
 
@@ -172,12 +192,16 @@ fn run(probe:bool,agent:bool)->Result<(),String>{
         leds.refresh(false,true);
         id
     };
-    thread::spawn(move ||{
-        if agent {
-            service::listen(|code|unsafe{PostThreadMessageW(tid,EVENT,code as usize,0);});
+    thread::spawn(move ||watch(tid,agent));
+    if agent {
+        // Let Windows Installer replace the executable when the service stops.
+        thread::spawn(move ||{
+            while service::running_pid().is_some() {
+                thread::sleep(Duration::from_millis(500));
+            }
             unsafe {PostThreadMessageW(tid,0x12,0,0);}
-        } else {watch(tid);}
-    });
+        });
+    }
     loop {
         match unsafe{GetMessageW(&mut msg,n,0,0)} {
             -1=>return Err(io::Error::last_os_error().to_string()),
@@ -200,7 +224,7 @@ fn run(probe:bool,agent:bool)->Result<(),String>{
                     let result=camera_job.take().unwrap().join()
                         .unwrap_or_else(|_|Err("Camera worker stopped".into()));
                     leds.refresh(false,true);
-                    show_result(osd,Camera,result);
+                    show_result(osd,Camera,result,agent);
                     last=Some((Camera,Instant::now()));
                 } else {
                     leds.refresh(camera_job.is_some(),false);
@@ -228,7 +252,7 @@ fn run(probe:bool,agent:bool)->Result<(),String>{
         }
         let result=perform(a,&mut modes);
         if a==Mic {leds.refresh(camera_job.is_some(),true);}
-        show_result(osd,a,result);
+        show_result(osd,a,result,agent);
     }
 }
 
@@ -253,12 +277,13 @@ fn main(){
         for item in [device::FnMode::describe(),device::pad(false),device::light(false),com::mic(false),privacy::camera_disabled().map(privacy::camera_text)]{
             lines.push(item.unwrap_or_else(|e|e));
         }
+        lines.push(last_result());
         lines.push("\nFn+Esc   Switch function key mode\nF6   Touchpad       F7   Keyboard light\nF9   Microphone    F10   Camera\nF12   Settings".into());
-        unsafe{MessageBoxW(null_mut(),wide(&lines.join("\n")).as_ptr(),wide("VivoFn 0.6").as_ptr(),0x40);}
+        unsafe{MessageBoxW(null_mut(),wide(&lines.join("\n")).as_ptr(),wide(concat!("VivoFn ",env!("CARGO_PKG_VERSION"))).as_ptr(),0x40);}
         return;
     }
     unsafe{AttachConsole(u32::MAX);}
-    println!("VivoFn 0.6 | K6500ZE");
+    println!("VivoFn {} | K6500ZE",env!("CARGO_PKG_VERSION"));
     status();
     if let Some(layer)=match mode.as_deref(){
         Some("--hotkeys-first")=>Some(device::Layer::Hotkeys),
@@ -273,6 +298,7 @@ fn main(){
     }
     if mode.as_deref()==Some("--status"){
         println!("SCM PID: {:?}, agent link: {}",service::running_pid(),service::connected());
+        println!("Last result: {}",last_result());
         for led in [device::Led::Mic,device::Led::Camera] {
             println!("{led:?} LED: {:?}",device::led_status(led));
         }
@@ -320,10 +346,10 @@ mod transport_tests {
             GetCurrentThreadId()
         };
         thread::spawn(move|| {
-            assert_ne!(unsafe {PostThreadMessageW(tid,EVENT,0xc7,0)},0);
+            assert_ne!(unsafe {PostThreadMessageW(tid,EVENT,0x6b,0)},0);
         }).join().unwrap();
         assert_ne!(unsafe{PeekMessageW(&mut msg,null_mut(),EVENT,EVENT,1)},0);
         assert_eq!(msg.hwnd,0);
-        assert_eq!(decode(msg.wparam as u32),Some(Light));
+        assert_eq!(decode(msg.wparam as u32),Some(Pad));
     }
 }

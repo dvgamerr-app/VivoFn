@@ -19,6 +19,10 @@ public static extern uint MsiViewFetch(uint view,out uint rec);
 public static extern uint MsiRecordReadStream(uint rec,uint field,byte[] data,ref uint length);
 [System.Runtime.InteropServices.DllImport("msi.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,ExactSpelling=true)]
 public static extern uint MsiCloseHandle(uint handle);
+[System.Runtime.InteropServices.DllImport("msi.dll",ExactSpelling=true)]
+public static extern uint MsiCreateRecord(uint count);
+[System.Runtime.InteropServices.DllImport("msi.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,ExactSpelling=true)]
+public static extern uint MsiRecordSetStringW(uint rec, uint field, string value);
 "@
 }
 function Assert-MsiResult([uint32]$Code){if($Code){throw "Windows Installer error $Code"}}
@@ -29,6 +33,21 @@ Assert-MsiResult ([VivoFn.Check]::MsiVerifyPackageW($path))
 $cab=Join-Path $check 'payload.cab'
 try {
     Assert-MsiResult ([VivoFn.Check]::MsiOpenDatabaseW($path,[IntPtr]::Zero,[ref]$db))
+    # Regression test for error 2228. Reproduce the AppSearch SELECT in
+    # the install log. A raw registry lookup must yield ERROR_NO_MORE_ITEMS.
+    $sql='SELECT FileName, MinVersion, MaxVersion, MinSize, MaxSize, MinDate, MaxDate, Languages FROM Signature WHERE Signature = ?'
+    [uint32]$argsRecord=[VivoFn.Check]::MsiCreateRecord(1)
+    try {
+        Assert-MsiResult ([VivoFn.Check]::MsiRecordSetStringW($argsRecord,1,'BoardName'))
+        Assert-MsiResult ([VivoFn.Check]::MsiDatabaseOpenViewW($db,$sql,[ref]$view))
+        Assert-MsiResult ([VivoFn.Check]::MsiViewExecute($view,$argsRecord))
+        $result=[VivoFn.Check]::MsiViewFetch($view,[ref]$rec)
+        if($result -ne 259){throw "Unexpected Signature result for BoardName ($result)"}
+        Write-Host 'AppSearch Signature query passed for the raw BoardName lookup.'
+    } finally {
+        if($view){[void][VivoFn.Check]::MsiCloseHandle($view);$view=0}
+        if($argsRecord){[void][VivoFn.Check]::MsiCloseHandle($argsRecord)}
+    }
     Assert-MsiResult ([VivoFn.Check]::MsiDatabaseOpenViewW($db,'SELECT * FROM _Streams WHERE Name=''VivoFn.cab''',[ref]$view))
     Assert-MsiResult ([VivoFn.Check]::MsiViewExecute($view,0))
     Assert-MsiResult ([VivoFn.Check]::MsiViewFetch($view,[ref]$rec))

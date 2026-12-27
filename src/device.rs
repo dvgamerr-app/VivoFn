@@ -208,6 +208,7 @@ pub fn listen(mut emit:impl FnMut(u32)) -> Result<(),String> {
     let dev=Atk::open()?;
     let h=event.0 as u64;
     dev.io(0x222400,&[h as u32,(h>>32) as u32],16)?;
+    let _subscription=crate::service::Subscription::ready();
     println!("Listening on ATKACPI");
     loop {
         if unsafe{WaitForSingleObject(event.0,u32::MAX)}!=0 {return Err(error());}

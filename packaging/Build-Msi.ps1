@@ -20,7 +20,7 @@ $cab=Join-Path $work 'VivoFn.cab'
 $token=[guid]::NewGuid().ToString('N')
 $tmp=Join-Path $work "$token.msi"
 $upgrade='{83925C8A-D35F-4197-BB82-8A764E5D9E3A}'
-$product='{B13EC6E3-CA58-4F43-AECE-31B005CE0600}'
+$product='{B13EC6E3-CA58-4F43-AECE-31B005CE0602}'
 $component='{29738C9D-9D71-45A6-BC23-579E990D627F}'
 Copy-Item -LiteralPath $exe -Destination (Join-Path $work 'VivoFnBin') -Force
 Push-Location $work
@@ -80,17 +80,23 @@ New-MsiTable Media 'DiskId SHORT NOT NULL,LastSequence SHORT NOT NULL,DiskPrompt
 New-MsiTable ServiceInstall 'ServiceInstall CHAR(72) NOT NULL,Name CHAR(255) NOT NULL,DisplayName CHAR(255) LOCALIZABLE,ServiceType LONG NOT NULL,StartType LONG NOT NULL,ErrorControl LONG NOT NULL,LoadOrderGroup CHAR(255),Dependencies CHAR(255),StartName CHAR(255),Password CHAR(255),Arguments CHAR(255),Component_ CHAR(72) NOT NULL,Description CHAR(255) LOCALIZABLE' ServiceInstall
 New-MsiTable ServiceControl 'ServiceControl CHAR(72) NOT NULL,Name CHAR(255) NOT NULL,Event SHORT NOT NULL,Arguments CHAR(255),Wait SHORT,Component_ CHAR(72) NOT NULL' ServiceControl
 New-MsiTable Registry 'Registry CHAR(72) NOT NULL,Root SHORT NOT NULL,Key CHAR(255) NOT NULL LOCALIZABLE,Name CHAR(255) LOCALIZABLE,Value CHAR(0) LOCALIZABLE,Component_ CHAR(72) NOT NULL' Registry
-New-MsiTable Shortcut 'Shortcut CHAR(72) NOT NULL,Directory_ CHAR(72) NOT NULL,Name CHAR(128) NOT NULL LOCALIZABLE,Component_ CHAR(72) NOT NULL,Target CHAR(72) NOT NULL,Arguments CHAR(255),Description CHAR(255) LOCALIZABLE,Hotkey SHORT,Icon_ CHAR(72),IconIndex SHORT,ShowCmd SHORT,WkDir CHAR(72)' Shortcut
+New-MsiTable Shortcut 'Shortcut CHAR(72) NOT NULL,Directory_ CHAR(72) NOT NULL,Name CHAR(128) NOT NULL LOCALIZABLE,Component_ CHAR(72) NOT NULL,Target CHAR(72) NOT NULL,Arguments CHAR(255),Description CHAR(255) LOCALIZABLE,Hotkey SHORT,Icon_ CHAR(72),IconIndex SHORT,ShowCmd SHORT,WkDir CHAR(72),DisplayResourceDLL CHAR(255),DisplayResourceId SHORT,DescriptionResourceDLL CHAR(255),DescriptionResourceId SHORT' Shortcut
 New-MsiTable LaunchCondition 'Condition CHAR(255) NOT NULL,Description CHAR(255) NOT NULL LOCALIZABLE' Condition
+# AppSearch opens Signature even for raw registry values. BoardName must
+# have no file signature, so keep this table present and empty.
+New-MsiTable Signature 'Signature CHAR(72) NOT NULL,FileName CHAR(255) NOT NULL,MinVersion CHAR(20),MaxVersion CHAR(20),MinSize LONG,MaxSize LONG,MinDate LONG,MaxDate LONG,Languages CHAR(255)' Signature
+New-MsiTable CompLocator 'Signature_ CHAR(72) NOT NULL,ComponentId CHAR(38) NOT NULL,Type SHORT' Signature_
+New-MsiTable IniLocator 'Signature_ CHAR(72) NOT NULL,FileName CHAR(255) NOT NULL,Section CHAR(96) NOT NULL,Key CHAR(128) NOT NULL,Field SHORT,Type SHORT' Signature_
+New-MsiTable DrLocator 'Signature_ CHAR(72) NOT NULL,Parent CHAR(72),Path CHAR(255),Depth SHORT' 'Signature_,Parent,Path'
 New-MsiTable AppSearch 'Property CHAR(72) NOT NULL,Signature_ CHAR(72) NOT NULL' 'Property,Signature_'
 New-MsiTable RegLocator 'Signature_ CHAR(72) NOT NULL,Root SHORT NOT NULL,Key CHAR(255) NOT NULL,Name CHAR(255),Type SHORT' Signature_
 New-MsiTable Upgrade 'UpgradeCode CHAR(38) NOT NULL,VersionMin CHAR(20),VersionMax CHAR(20),Language CHAR(255),Attributes LONG NOT NULL,Remove CHAR(255),ActionProperty CHAR(72) NOT NULL' 'UpgradeCode,VersionMin,VersionMax,Language,Attributes'
-New-MsiTable CustomAction 'Action CHAR(72) NOT NULL,Type SHORT NOT NULL,Source CHAR(72),Target CHAR(255)' Action
+New-MsiTable CustomAction 'Action CHAR(72) NOT NULL,Type SHORT NOT NULL,Source CHAR(72),Target CHAR(255),ExtendedType LONG' Action
 New-MsiTable InstallExecuteSequence 'Action CHAR(72) NOT NULL,Condition CHAR(255),Sequence SHORT' Action
 $properties=@{
     ProductName='VivoFn'; ProductVersion=$version; Manufacturer='dvgamerr-app'
     ProductCode=$product; UpgradeCode=$upgrade; ProductLanguage='1033'; ALLUSERS='1'
-    ARPNOMODIFY='1'; INSTALLLEVEL='1'; LIMITUI='1'
+    ARPNOMODIFY='1'; INSTALLLEVEL='1'; LIMITUI='1'; MsiLogging='iwearmo'
     SecureCustomProperties='VIVOBOARD;OLDVIVO;NEWVIVO'
 }
 foreach($item in $properties.GetEnumerator()){Add-MsiRow Property @($item.Key,$item.Value)}
@@ -103,18 +109,18 @@ Add-MsiRow Feature @('Main',$null,'VivoFn','Windows service and desktop hotkey a
 Add-MsiRow FeatureComponents @('Main','VivoFnCore')
 Add-MsiRow File @('VivoFnBin','VivoFnCore','VivoFn.exe',[int](Get-Item $exe).Length,$null,$null,16384,1)
 Add-MsiRow Media @(1,1,$null,'#VivoFn.cab',$null,$null)
-Add-MsiRow ServiceInstall @('VivoFnSvc','VivoFn','VivoFn Hotkeys',16,2,32769,$null,'Winmgmt[~][~]',$null,$null,'--service','VivoFnCore','Receives K6500ZE hotkeys and relays them to the active Windows desktop.')
+Add-MsiRow ServiceInstall @('VivoFnSvc','VivoFn','VivoFn Hotkeys',16,2,32769,$null,'Winmgmt[~][~]',$null,$null,'--service','VivoFnCore','Initializes K6500ZE firmware hotkeys at boot and after resume.')
 Add-MsiRow ServiceControl @('ControlVivoFn','VivoFn',163,$null,1,'VivoFnCore')
 Add-MsiRow Registry @('VivoFnRun',2,'Software\Microsoft\Windows\CurrentVersion\Run','VivoFn','"[#VivoFnBin]" --agent','VivoFnCore')
-Add-MsiRow Shortcut @('VivoFnStatus','ProgramMenuFolder','VIVOSTAT|VivoFn Status','VivoFnCore','[#VivoFnBin]','--info','Show service and device status',$null,$null,$null,1,'INSTALLDIR')
-Add-MsiRow Shortcut @('VivoFnAgent','ProgramMenuFolder','VIVOFN|VivoFn','VivoFnCore','[#VivoFnBin]','--agent','Start the desktop hotkey agent',$null,$null,$null,1,'INSTALLDIR')
+Add-MsiRow Shortcut @('VivoFnStatus','ProgramMenuFolder','VIVOSTAT|VivoFn Status','VivoFnCore','[#VivoFnBin]','--info','Show service and device status',$null,$null,$null,1,'INSTALLDIR',$null,$null,$null,$null)
+Add-MsiRow Shortcut @('VivoFnAgent','ProgramMenuFolder','VIVOFN|VivoFn','VivoFnCore','[#VivoFnBin]','--agent','Start the desktop hotkey agent',$null,$null,$null,1,'INSTALLDIR',$null,$null,$null,$null)
 Add-MsiRow RegLocator @('BoardName',2,'HARDWARE\DESCRIPTION\System\BIOS','BaseBoardProduct',18)
 Add-MsiRow AppSearch @('VIVOBOARD','BoardName')
 Add-MsiRow LaunchCondition @('Installed OR (VersionNT64 AND VIVOBOARD ~= "K6500ZE")','VivoFn requires an ASUS Vivobook K6500ZE and Windows x64.')
 Add-MsiRow Upgrade @($upgrade,'0.0.0',$version,$null,256,$null,'OLDVIVO')
 Add-MsiRow Upgrade @($upgrade,$version,$null,$null,2,$null,'NEWVIVO')
 Add-MsiRow LaunchCondition @('Installed OR NOT NEWVIVO','A newer version of VivoFn is installed.')
-Add-MsiRow CustomAction @('StartDesktop',210,'VivoFnBin','--agent')
+Add-MsiRow CustomAction @('StartDesktop',210,'VivoFnBin','--agent',$null)
 $sequence=[ordered]@{
     FindRelatedProducts=25; AppSearch=50; LaunchConditions=100; CostInitialize=800
     FileCost=900; CostFinalize=1000; InstallValidate=1400; InstallInitialize=1500

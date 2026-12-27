@@ -4,8 +4,8 @@ VivoFn brings the special keys on the ASUS Vivobook Pro 15 K6500ZE back to Windo
 
 ## ติดตั้งบน Windows x64
 
-1. ปิดหน้าต่าง VivoFn รุ่นเดิมก่อนติดตั้ง ดาวน์โหลด [VivoFn-Setup-x64.msi](dist/VivoFn-Setup-x64.msi) หรือแตก ZIP ทั้งโฟลเดอร์แล้วเปิด **Setup.cmd** เพื่อตรวจการเชื่อมต่อหลังติดตั้ง
-2. ตรวจสอบ [SHA-256](dist/SHA256SUMS) และยืนยันสิทธิ์ผู้ดูแลระบบเฉพาะเมื่อต้องการติดตั้ง แพ็กเกจนี้ยังไม่ได้เซ็นด้วยใบรับรองผู้เผยแพร่
+1. ปิด VivoFn รุ่นพกพา ถ้าเปิดอยู่ แล้วดาวน์โหลด [VivoFn-Setup-x64.msi](dist/VivoFn-Setup-x64.msi)
+2. ตรวจสอบ [SHA-256](dist/SHA256SUMS) ดับเบิลคลิกไฟล์ .msi และยืนยันสิทธิ์ผู้ดูแลระบบเฉพาะเมื่อต้องการติดตั้ง แพ็กเกจนี้ยังไม่ได้เซ็นด้วยใบรับรองผู้เผยแพร่
 3. ในเมนู Start เปิด **VivoFn Status** เพื่อตรวจว่า service ขึ้น Running และ Desktop agent ขึ้น Connected หากยังไม่เชื่อมต่อให้เปิด **VivoFn** ในเมนู Start หรือออกจากระบบแล้วเข้าใหม่
 
 ตัวติดตั้งตรวจ BaseBoardProduct รุ่น K6500ZE และติดตั้งลง Program Files ต้องมีไดรเวอร์ ATKACPI เดิม ใช้ Windows 11 รุ่น 24H2 ขึ้นไปสำหรับฟังก์ชันทัชแพด ไม่ต้องลง Rust บนเครื่องที่ใช้งาน
@@ -25,9 +25,9 @@ F9 มีผลเฉพาะอุปกรณ์ไมค์เริ่ม�
 
 ## Service and desktop agent
 
-- Windows starts **VivoFn Hotkeys** (service name `VivoFn`) automatically as LocalSystem. It initializes the ATK interface, subscribes to firmware events, and forwards only recognized hotkey codes over a local, outbound-only named pipe. There is no service command interface.
-- Windows starts the desktop agent at sign-in via the machine Run key. It checks the server PID against the Service Control Manager. The active console session handles user settings, on-screen feedback, LEDs and the four fallback shortcuts. The service does not capture camera images, audio, or typed text.
-- **Setup.cmd** checks the service link. MSI diagnostics are in `%TEMP%\VivoFn-setup.log`. The desktop agent exits when the service stops normally. After a manual service restart, relaunch VivoFn from Start. If a previous portable version is still running, close it first.
+- Windows starts **VivoFn Hotkeys** (service name `VivoFn`) automatically as LocalSystem. It initializes the ATK interface at boot and after resume. It retries if the driver is still loading.
+- Windows starts the desktop agent at sign-in via the machine Run key. It listens directly for `AsusAtkWmiEvent` with an ATKACPI fallback. The active console session handles the hotkeys, touchpad, LEDs and on-screen feedback. **Connected** indicates an open firmware subscription. VivoFn Status shows the most recent action or listener error from `%LOCALAPPDATA%\VivoFn\last-action.txt`. This file is overwritten on startup and after each action.
+- Windows Installer writes diagnostic logs to `%TEMP%\MSI*.LOG`. After a manual service restart, relaunch VivoFn from Start.
 - Uninstall **VivoFn** through Settings → Apps → Installed apps. Windows Installer removes the service, Run entry, shortcuts and program file. Previous portable builds and your last device settings are retained.
 
 ## Build from source
@@ -39,7 +39,7 @@ cargo test --offline --locked
 .\packaging\Build-Msi.ps1
 ```
 
-The named-pipe integration test needs a normal interactive Windows session. The two ignored tests physically change the keyboard light or touchpad and restore the original state. Run them only on the target machine when it is idle. When preparing a new MSI release, increment the Cargo version, assign a new ProductCode in the packaging script, and retain the UpgradeCode.
+The two ignored tests physically change the keyboard light or touchpad and restore the original state. Run them only on the target machine when it is idle. When preparing a new MSI release, increment the Cargo version, assign a new ProductCode in the packaging script, and retain the UpgradeCode.
 
 ### Diagnostics
 

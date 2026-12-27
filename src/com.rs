@@ -156,6 +156,7 @@ pub fn listen(mut emit:impl FnMut(u32))->ResultOf<()> {
         let events=Obj::take(p)?;
         let next:unsafe extern "system" fn(P,i32,u32,*mut P,*mut u32)->Hr=
             std::mem::transmute(events.slot(4));
+        let _subscription=crate::service::Subscription::ready();
         println!("WMI subscribed. Waiting for Fn+F7 or another firmware key...");
         loop {
             let mut count=0;

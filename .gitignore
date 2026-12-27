@@ -1,4 +1,6 @@
-/target/
+target/
+*.[cC][mM][dD]
+*.[eE][xX][eE]
 *.log
 *.pdb
 *.bak
@@ -8,7 +10,7 @@
 fn-session.txt
 *.bundle
 *.zip
-/Publish.cmd
+last-action.txt
 /Publish.ps1
 /dist/*
 !/dist/VivoFn-Setup-x64.msi
