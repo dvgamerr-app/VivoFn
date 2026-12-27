@@ -1,17 +1,20 @@
-param([switch]$SkipBuild)
+param([switch]$SkipBuild,[string]$ReleaseTag)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 Set-Location -LiteralPath $root
 $env:Path="$env:USERPROFILE\.cargo\bin;$env:Path"
+$version=([regex]::Match((Get-Content Cargo.toml -Raw),'(?m)^version = "([0-9.]+)"')).Groups[1].Value
+if($version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'){throw 'Expected a numeric X.Y.Z Cargo version'}
+if($ReleaseTag -and $ReleaseTag -cne "v$version"){throw "Release tag $ReleaseTag does not match Cargo version v$version"}
+$v=[version]$version
+if($v.Major -gt 255 -or $v.Minor -gt 255 -or $v.Build -gt 65535){throw 'Version exceeds Windows Installer limits'}
 if(!$SkipBuild){
     & cargo test --offline --locked
     if($LASTEXITCODE){throw 'Rust tests failed'}
     & cargo build --release --offline --locked
     if($LASTEXITCODE){throw 'Rust build failed'}
 }
-$version=([regex]::Match((Get-Content Cargo.toml -Raw),'(?m)^version = "([0-9.]+)"')).Groups[1].Value
-if(!$version){throw 'Missing version'}
-$dist=Join-Path $root 'dist'
+$dist=Join-Path $root 'target\package'
 $work=Join-Path $root 'target\installer'
 New-Item -ItemType Directory -Path $dist,$work -Force | Out-Null
 $msi=Join-Path $dist 'VivoFn-Setup-x64.msi'
@@ -20,7 +23,12 @@ $cab=Join-Path $work 'VivoFn.cab'
 $token=[guid]::NewGuid().ToString('N')
 $tmp=Join-Path $work "$token.msi"
 $upgrade='{83925C8A-D35F-4197-BB82-8A764E5D9E3A}'
-$product='{B13EC6E3-CA58-4F43-AECE-31B005CE0603}'
+# Preserve the existing 0.6.3 identity. Future versions use a unique 8+8+16 bit suffix.
+$product=if($version -eq '0.6.3'){
+    '{B13EC6E3-CA58-4F43-AECE-31B005CE0603}'
+}else{
+    '{{B13EC6E3-CA58-4F43-AECE-31B1{0:X2}{1:X2}{2:X4}}}' -f $v.Major,$v.Minor,$v.Build
+}
 $component='{29738C9D-9D71-45A6-BC23-579E990D627F}'
 Copy-Item -LiteralPath $exe -Destination (Join-Path $work 'VivoFnBin') -Force
 Push-Location $work
@@ -166,5 +174,6 @@ Invoke-MsiMember $db 'Commit'
 [GC]::WaitForPendingFinalizers()
 Copy-Item -LiteralPath $tmp -Destination $msi -Force
 & (Join-Path $PSScriptRoot 'Verify-Msi.ps1')
-((Get-FileHash -LiteralPath $msi).Hash.ToLowerInvariant()+'  VivoFn-Setup-x64.msi') | Set-Content -Path (Join-Path $dist 'SHA256SUMS') -Encoding ascii
+$checksum=(Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant()+'  VivoFn-Setup-x64.msi'
+[IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS'),$checksum+[char]10,[Text.Encoding]::ASCII)
 Get-Item $msi | Select-Object FullName,Length

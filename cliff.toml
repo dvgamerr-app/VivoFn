@@ -1,0 +1,18 @@
+[changelog]
+header = "# VivoFn changelog\n\n"
+body = """
+{% if version %}## {{ version }} ({{ timestamp | date(format="%Y-%m-%d") }}){% else %}## Unreleased{% endif %}
+
+{% for commit in commits %}
+- {{ commit.message | split(pat="\\n") | first }} ([{{ commit.id | truncate(length=7, end="") }}](https://github.com/dvgamerr-app/VivoFn/commit/{{ commit.id }}))
+{% endfor %}
+"""
+trim = true
+
+[git]
+# Include the original free-form commit subjects as well as conventional commits.
+conventional_commits = false
+filter_unconventional = false
+filter_commits = false
+tag_pattern = '^v[0-9]+\.[0-9]+\.[0-9]+$'
+sort_commits = "newest"

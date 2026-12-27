@@ -4,8 +4,8 @@ VivoFn brings the special keys on the ASUS Vivobook Pro 15 K6500ZE back to Windo
 
 ## ติดตั้งบน Windows x64
 
-1. ปิด VivoFn รุ่นพกพา ถ้าเปิดอยู่ แล้วดาวน์โหลด [VivoFn-Setup-x64.msi](dist/VivoFn-Setup-x64.msi)
-2. ตรวจสอบ [SHA-256](dist/SHA256SUMS) ดับเบิลคลิกไฟล์ .msi และยืนยันสิทธิ์ผู้ดูแลระบบเฉพาะเมื่อต้องการติดตั้ง แพ็กเกจนี้ยังไม่ได้เซ็นด้วยใบรับรองผู้เผยแพร่
+1. ปิด VivoFn รุ่นพกพา ถ้าเปิดอยู่ แล้วดาวน์โหลด [VivoFn-Setup-x64.msi](https://github.com/dvgamerr-app/VivoFn/releases/latest/download/VivoFn-Setup-x64.msi)
+2. ตรวจสอบ [SHA-256](https://github.com/dvgamerr-app/VivoFn/releases/latest/download/SHA256SUMS) ดับเบิลคลิกไฟล์ .msi และยืนยันสิทธิ์ผู้ดูแลระบบเฉพาะเมื่อต้องการติดตั้ง แพ็กเกจนี้ยังไม่ได้เซ็นด้วยใบรับรองผู้เผยแพร่
 3. หาก Windows เตือนว่า VivoFn กำลังใช้งานไฟล์อยู่ระหว่างอัปเดต ให้เลือก **Ignore** หรือ **Continue** หากมี ตัวติดตั้งจะหยุด service ก่อนเปลี่ยนไฟล์ และรอให้ตัวรับปุ่มเดิมออก
 4. ในเมนู Start เปิด **VivoFn Status** เพื่อตรวจว่า service ขึ้น Running และ Desktop agent ขึ้น Connected หากยังไม่เชื่อมต่อให้เปิด **VivoFn** ในเมนู Start หรือออกจากระบบแล้วเข้าใหม่
 
@@ -37,11 +37,21 @@ F9 มีผลเฉพาะอุปกรณ์ไมค์เริ่ม�
 Use Windows x64, a Rust GNU toolchain with Cargo, PowerShell and Windows Installer. No third-party crates or external packaging tools are needed. The included build script uses the Windows Installer COM API and MakeCab.
 
 ```powershell
-cargo test --offline --locked
 .\packaging\Build-Msi.ps1
 ```
 
-The two ignored tests physically change the keyboard light or touchpad and restore the original state. Run them only on the target machine when it is idle. When preparing a new MSI release, increment the Cargo version, assign a new ProductCode in the packaging script, and retain the UpgradeCode.
+The two ignored tests physically change the keyboard light or touchpad and restore the original state. Run them only on the target machine when it is idle. The script runs the tests and writes the verified MSI and SHA-256 file to `target/package/`. These generated files stay out of Git.
+
+## Publish a release
+
+Update the version in `Cargo.toml`, refresh `Cargo.lock` with `cargo check --offline`, and commit both files. Use a stable numeric version such as `0.6.4`. The release workflow checks that the tag matches the crate version. The MSI ProductCode is derived from that version and the UpgradeCode stays fixed.
+
+```powershell
+git tag -a v0.6.4 -m "VivoFn 0.6.4"
+git push --atomic origin main refs/tags/v0.6.4
+```
+
+[GitHub Actions](https://github.com/dvgamerr-app/VivoFn/actions/workflows/release.yml) builds the Windows x64 MSI and checks its contents. [git-cliff](https://git-cliff.org/) uses `cliff.toml` and the complete Git history to generate notes for this tag and a [full changelog](https://github.com/dvgamerr-app/VivoFn/releases/latest/download/CHANGELOG.md). Each [GitHub Release](https://github.com/dvgamerr-app/VivoFn/releases) includes the installer, `SHA256SUMS` and `CHANGELOG.md`. Use descriptive commit subjects because each one appears in the release notes.
 
 ### Diagnostics
 

@@ -1,0 +1,83 @@
+name: Release VivoFn
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-gnu
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Rust GNU
+        shell: pwsh
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+      - name: Check version, run tests, build and verify MSI
+        shell: pwsh
+        run: ./packaging/Build-Msi.ps1 -ReleaseTag $env:GITHUB_REF_NAME
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer
+          path: |
+            target/package/VivoFn-Setup-x64.msi
+            target/package/SHA256SUMS
+          if-no-files-found: error
+
+  changelog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: taiki-e/install-action@git-cliff
+      - name: Generate release notes and full changelog
+        run: |
+          git-cliff --version
+          git-cliff --config cliff.toml --current --strip header --output RELEASE.md
+          git-cliff --config cliff.toml --output CHANGELOG.md
+          grep -Fq "## $GITHUB_REF_NAME " RELEASE.md
+          grep -Fq "## $GITHUB_REF_NAME " CHANGELOG.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: changelog
+          path: |
+            RELEASE.md
+            CHANGELOG.md
+          if-no-files-found: error
+
+  publish:
+    needs: [installer, changelog]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: installer
+      - uses: actions/download-artifact@v8
+        with:
+          name: changelog
+      - name: Verify checksum and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check --strict SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "VivoFn $GITHUB_REF_NAME" --notes-file RELEASE.md \
+            VivoFn-Setup-x64.msi SHA256SUMS CHANGELOG.md

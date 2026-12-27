@@ -1,6 +1,6 @@
 $ErrorActionPreference='Stop'
 $base=Split-Path $PSScriptRoot -Parent
-$path=Join-Path $base 'dist\VivoFn-Setup-x64.msi'
+$path=Join-Path $base 'target\package\VivoFn-Setup-x64.msi'
 $check=Join-Path $base 'target\verify-msi'
 New-Item -ItemType Directory -Path $check -Force | Out-Null
 if(!('VivoFn.Check' -as [type])){
