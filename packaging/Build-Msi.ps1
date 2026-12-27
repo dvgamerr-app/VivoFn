@@ -20,7 +20,7 @@ $cab=Join-Path $work 'VivoFn.cab'
 $token=[guid]::NewGuid().ToString('N')
 $tmp=Join-Path $work "$token.msi"
 $upgrade='{83925C8A-D35F-4197-BB82-8A764E5D9E3A}'
-$product='{B13EC6E3-CA58-4F43-AECE-31B005CE0602}'
+$product='{B13EC6E3-CA58-4F43-AECE-31B005CE0603}'
 $component='{29738C9D-9D71-45A6-BC23-579E990D627F}'
 Copy-Item -LiteralPath $exe -Destination (Join-Path $work 'VivoFnBin') -Force
 Push-Location $work
@@ -91,11 +91,14 @@ New-MsiTable DrLocator 'Signature_ CHAR(72) NOT NULL,Parent CHAR(72),Path CHAR(2
 New-MsiTable AppSearch 'Property CHAR(72) NOT NULL,Signature_ CHAR(72) NOT NULL' 'Property,Signature_'
 New-MsiTable RegLocator 'Signature_ CHAR(72) NOT NULL,Root SHORT NOT NULL,Key CHAR(255) NOT NULL,Name CHAR(255),Type SHORT' Signature_
 New-MsiTable Upgrade 'UpgradeCode CHAR(38) NOT NULL,VersionMin CHAR(20),VersionMax CHAR(20),Language CHAR(255),Attributes LONG NOT NULL,Remove CHAR(255),ActionProperty CHAR(72) NOT NULL' 'UpgradeCode,VersionMin,VersionMax,Language,Attributes'
+New-MsiTable Binary 'Name CHAR(72) NOT NULL,Data OBJECT NOT NULL' Name
 New-MsiTable CustomAction 'Action CHAR(72) NOT NULL,Type SHORT NOT NULL,Source CHAR(72),Target CHAR(255),ExtendedType LONG' Action
 New-MsiTable InstallExecuteSequence 'Action CHAR(72) NOT NULL,Condition CHAR(255),Sequence SHORT' Action
 $properties=@{
     ProductName='VivoFn'; ProductVersion=$version; Manufacturer='dvgamerr-app'
     ProductCode=$product; UpgradeCode=$upgrade; ProductLanguage='1033'; ALLUSERS='1'
+    # ServiceControl owns shutdown. Restart Manager cannot close the 0.6.1 listener.
+    MSIRESTARTMANAGERCONTROL='Disable'
     ARPNOMODIFY='1'; INSTALLLEVEL='1'; LIMITUI='1'; MsiLogging='iwearmo'
     SecureCustomProperties='VIVOBOARD;OLDVIVO;NEWVIVO'
 }
@@ -120,12 +123,20 @@ Add-MsiRow LaunchCondition @('Installed OR (VersionNT64 AND VIVOBOARD ~= "K6500Z
 Add-MsiRow Upgrade @($upgrade,'0.0.0',$version,$null,256,$null,'OLDVIVO')
 Add-MsiRow Upgrade @($upgrade,$version,$null,$null,2,$null,'NEWVIVO')
 Add-MsiRow LaunchCondition @('Installed OR NOT NEWVIVO','A newer version of VivoFn is installed.')
+# Run the embedded helper synchronously in the installation transaction.
+# It only handles an orphaned listener at the fixed installed path after SCM stop.
+$r=Invoke-MsiMember $wi 'CreateRecord' @(1)
+Invoke-MsiMember $r 'SetStream' @(1,$exe)
+Invoke-MsiSql 'INSERT INTO `Binary` (`Name`, `Data`) VALUES (''VivoFnMaintenance'', ?)' $r
+Add-MsiRow CustomAction @('WaitForDesktop',3074,'VivoFnMaintenance','--after-service-stop',$null)
 Add-MsiRow CustomAction @('StartDesktop',210,'VivoFnBin','--agent',$null)
 $sequence=[ordered]@{
     FindRelatedProducts=25; AppSearch=50; LaunchConditions=100; CostInitialize=800
     FileCost=900; CostFinalize=1000; InstallValidate=1400; InstallInitialize=1500
-    RemoveExistingProducts=1510; ProcessComponents=1600; UnpublishFeatures=1800
-    StopServices=1900; DeleteServices=2000; RemoveRegistryValues=2600
+    # Execute StopServices before entering the nested uninstall of an older MSI.
+    StopServices=1510; WaitForDesktop=1520; InstallExecute=1530
+    RemoveExistingProducts=1540; ProcessComponents=1600; UnpublishFeatures=1800
+    DeleteServices=2000; RemoveRegistryValues=2600
     RemoveShortcuts=3200; RemoveFiles=3500; InstallFiles=4000; CreateShortcuts=4500
     WriteRegistryValues=5000; InstallServices=5800; StartServices=5900; RegisterUser=6000
     RegisterProduct=6100; PublishFeatures=6300; PublishProduct=6400; InstallFinalize=6600
@@ -134,6 +145,8 @@ $sequence=[ordered]@{
 foreach($item in $sequence.GetEnumerator()){
     $condition=switch($item.Key){
         'StartDesktop' {'NOT Installed AND NOT REMOVE AND UILevel >= 3'}
+        'WaitForDesktop' {'OLDVIVO OR (Installed AND REMOVE~="ALL")'}
+        'InstallExecute' {'OLDVIVO'}
         'RemoveExistingProducts' {'OLDVIVO'}
         default {$null}
     }

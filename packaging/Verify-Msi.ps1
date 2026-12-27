@@ -26,10 +26,42 @@ public static extern uint MsiRecordSetStringW(uint rec, uint field, string value
 "@
 }
 function Assert-MsiResult([uint32]$Code){if($Code){throw "Windows Installer error $Code"}}
+function Assert-ServiceUpgrade([string]$Package) {
+    $installer=New-Object -ComObject WindowsInstaller.Installer
+    $database=$installer.OpenDatabase($Package,0)
+    try {
+        $sequence=$database.OpenView('SELECT * FROM InstallExecuteSequence ORDER BY Sequence')
+        $sequence.Execute()
+        $actual=@()
+        while($entry=$sequence.Fetch()) {
+            $actual+=$entry.StringData(1)
+        }
+        $sequence.Close()
+        $last=-1
+        foreach($step in 'InstallInitialize','StopServices','WaitForDesktop','InstallExecute','RemoveExistingProducts','InstallFiles','InstallServices','StartServices','InstallFinalize','StartDesktop') {
+            $index=[array]::IndexOf($actual,$step)
+            if($index -le $last){throw "Missing or misordered MSI action $step"}
+            $last=$index
+        }
+        $control=$database.OpenView("SELECT * FROM ServiceControl WHERE Name='VivoFn'")
+        $control.Execute()
+        $entry=$control.Fetch()
+        if(!$entry -or $entry.IntegerData(3) -ne 163 -or $entry.IntegerData(5) -ne 1){
+            throw 'Expected synchronous stop on install/uninstall and automatic start on install'
+        }
+        $control.Close()
+    } finally {
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($database)
+        [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
+    }
+    Write-Host 'Service shutdown and upgrade sequence verified.'
+}
 Assert-MsiResult ([VivoFn.Check]::MsiVerifyPackageW($path))
+Assert-ServiceUpgrade $path
 [uint32]$db=0
 [uint32]$view=0
 [uint32]$rec=0
+$maintenance=Join-Path $check 'maintenance.exe'
 $cab=Join-Path $check 'payload.cab'
 try {
     Assert-MsiResult ([VivoFn.Check]::MsiOpenDatabaseW($path,[IntPtr]::Zero,[ref]$db))
@@ -48,24 +80,37 @@ try {
         if($view){[void][VivoFn.Check]::MsiCloseHandle($view);$view=0}
         if($argsRecord){[void][VivoFn.Check]::MsiCloseHandle($argsRecord)}
     }
-    Assert-MsiResult ([VivoFn.Check]::MsiDatabaseOpenViewW($db,'SELECT * FROM _Streams WHERE Name=''VivoFn.cab''',[ref]$view))
-    Assert-MsiResult ([VivoFn.Check]::MsiViewExecute($view,0))
-    Assert-MsiResult ([VivoFn.Check]::MsiViewFetch($view,[ref]$rec))
-    $output=[IO.File]::Create($cab)
-    try {
-        $bytes=New-Object byte[] 65536
-        do {
-            [uint32]$count=$bytes.Length
-            Assert-MsiResult ([VivoFn.Check]::MsiRecordReadStream($rec,2,$bytes,[ref]$count))
-            $output.Write($bytes,0,$count)
-        } while($count -gt 0)
-    } finally {$output.Dispose()}
+    $streams=@{
+        "SELECT * FROM _Streams WHERE Name='VivoFn.cab'"=$cab
+        "SELECT * FROM Binary WHERE Name='VivoFnMaintenance'"=$maintenance
+    }
+    foreach($item in $streams.GetEnumerator()){
+        Assert-MsiResult ([VivoFn.Check]::MsiDatabaseOpenViewW($db,$item.Key,[ref]$view))
+        Assert-MsiResult ([VivoFn.Check]::MsiViewExecute($view,0))
+        Assert-MsiResult ([VivoFn.Check]::MsiViewFetch($view,[ref]$rec))
+        $output=[IO.File]::Create($item.Value)
+        try {
+            $bytes=New-Object byte[] 65536
+            do {
+                [uint32]$count=$bytes.Length
+                Assert-MsiResult ([VivoFn.Check]::MsiRecordReadStream($rec,2,$bytes,[ref]$count))
+                $output.Write($bytes,0,$count)
+            } while($count -gt 0)
+        } finally {$output.Dispose()}
+        [void][VivoFn.Check]::MsiCloseHandle($rec)
+        [void][VivoFn.Check]::MsiCloseHandle($view)
+        $rec=0
+        $view=0
+    }
 } finally {
     foreach($h in $rec,$view,$db){if($h){[void][VivoFn.Check]::MsiCloseHandle($h)}}
 }
 $payload=Join-Path $check 'unpacked.exe'
 & "$env:SystemRoot\System32\expand.exe" $cab $payload
 if($LASTEXITCODE -ne 0){throw 'Cabinet could not be expanded'}
+if((Get-FileHash $maintenance).Hash -ne (Get-FileHash $payload).Hash){
+    throw "Maintenance helper does not match installed executable"
+}
 if((Get-FileHash $payload).Hash -ne (Get-FileHash (Join-Path $base 'target\release\vivofn.exe')).Hash){
     throw "Embedded executable does not match release build"
 }

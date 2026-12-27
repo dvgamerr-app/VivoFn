@@ -103,19 +103,38 @@ fn serve(h:Handle)->io::Result<()>{
     Ok(())
 }
 
-pub fn running_pid()->Option<u32>{
+pub fn session(pid:u32)->u32{
+    let mut id=u32::MAX;
+    if unsafe{ProcessIdToSessionId(pid,&mut id)}==0 {u32::MAX}else{id}
+}
+
+fn query()->io::Result<(u32,u32)>{
     unsafe {
         let manager=OpenSCManagerW(null(),null(),1);
-        if manager.is_null(){return None;}
+        if manager.is_null(){return Err(io::Error::last_os_error());}
         let svc=OpenServiceW(manager,wide(NAME).as_ptr(),4);
+        let error=io::Error::last_os_error();
         CloseServiceHandle(manager);
-        if svc.is_null(){return None;}
+        if svc.is_null(){return Err(error);}
         let mut s=[0u32;9];
         let mut used=0;
         let ok=QueryServiceStatusEx(svc,0,s.as_mut_ptr(),36,&mut used);
+        let error=io::Error::last_os_error();
         CloseServiceHandle(svc);
-        (ok!=0 && s[1]==4 && s[7]!=0).then_some(s[7])
+        if ok==0 {return Err(error);}
+        Ok((s[1],s[7]))
     }
+}
+pub fn stopped()->io::Result<bool>{
+    match query(){
+        Ok((state,_))=>Ok(state==1),
+        Err(e) if e.raw_os_error()==Some(1060)=>Ok(true),
+        Err(e)=>Err(e),
+    }
+}
+pub fn running_pid()->Option<u32>{
+    let (state,pid)=query().ok()?;
+    (state==4 && pid!=0).then_some(pid)
 }
 
 // Existence of the session-local event indicates an open WMI or ATK

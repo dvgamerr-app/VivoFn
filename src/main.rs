@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod service;
+mod upgrade;
 mod com;
 mod device;
 mod privacy;
@@ -259,6 +260,10 @@ fn run(probe:bool,agent:bool)->Result<(),String>{
 fn main(){
 
     let mode=std::env::args().nth(1);
+    if mode.as_deref()==Some("--after-service-stop"){
+        if upgrade::after_stop().is_err(){std::process::exit(1);}
+        return;
+    }
     if mode.as_deref()==Some("--service"){
         if service::dispatch().is_err(){std::process::exit(1);}
         return;
