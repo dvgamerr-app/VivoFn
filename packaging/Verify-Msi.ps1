@@ -50,6 +50,17 @@ function Assert-ServiceUpgrade([string]$Package) {
             throw 'Expected synchronous stop on install/uninstall and automatic start on install'
         }
         $control.Close()
+        # A malformed ProductCode passes MsiVerifyPackage but fails with 1603
+        # at InstallFinalize, after the old version has been removed.
+        foreach($name in 'ProductCode','UpgradeCode') {
+            $property=$database.OpenView("SELECT * FROM Property WHERE Property='$name'")
+            $property.Execute()
+            $entry=$property.Fetch()
+            $value=if($entry){$entry.StringData(2)}
+            $property.Close()
+            if($value -cnotmatch '^\{[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}\}$'){throw "Invalid $name '$value'"}
+            Write-Host "$name $value"
+        }
     } finally {
         [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($database)
         [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
