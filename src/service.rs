@@ -85,6 +85,7 @@ unsafe extern "system" fn start(_:u32,_:*mut *mut u16){
 }
 
 fn serve(h:Handle)->io::Result<()>{
+    crate::state::create_config();
     // A delayed driver at boot should not leave the keyboard disabled.
     // Keep the SCM thread responsive even if the WMI provider stalls.
     thread::Builder::new().name("firmware-init".into()).spawn(||{

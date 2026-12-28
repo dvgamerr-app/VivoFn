@@ -18,9 +18,39 @@ VivoFn brings the special keys on the ASUS Vivobook Pro 15 K6500ZE back to Windo
 | F7 | วนไฟคีย์บอร์ด 0–3 | Ctrl+Alt+K |
 | F9 | ปิดหรือเปิดเสียงไมค์เริ่มต้น ไฟติดเมื่อปิดเสียง | Ctrl+Alt+M |
 | F10 | ปิดหรือเปิดอุปกรณ์กล้องในตัว ไฟติดเมื่อปิด | |
-| F12 | เปิด Windows Settings | Ctrl+Alt+S |
+| F12 | เปิดหรือซ่อนแผงตั้งค่าพัดลมและแบต | Ctrl+Alt+S |
 
-เมื่อเลือก Hotkeys first ให้กด F6 เดี่ยว ๆ เพื่อสลับทัชแพด และกด Fn+F6 เพื่อส่ง F6 ไปยังแอป เมื่อเลือก F1–F12 first ให้ทำกลับกัน โปรแกรมคงโหมดที่เครื่องตั้งไว้ตอนเริ่ม บน BIOS K6500ZE.303 ค่าอ่านกลับไม่เปลี่ยนตามโหมด จึงจำคำสั่งล่าสุดไว้ใน `%LOCALAPPDATA%\VivoFn\fn-session.txt` สำหรับการสลับครั้งถัดไปภายในการบูตครั้งเดียว
+เมื่อเลือก Hotkeys first ให้กด F6 เดี่ยว ๆ เพื่อสลับทัชแพด และกด Fn+F6 เพื่อส่ง F6 ไปยังแอป เมื่อเลือก F1–F12 first ให้ทำกลับกัน หากยังไม่เคยเลือกโหมด โปรแกรมจะคงโหมดที่เครื่องตั้งไว้ตอนเริ่ม บน BIOS K6500ZE.303 ค่าอ่านกลับไม่เปลี่ยนตามโหมด จึงจำคำสั่งล่าสุดไว้ใน `%LOCALAPPDATA%\VivoFn\fn-session.txt` สำหรับการสลับครั้งถัดไปภายในการบูตครั้งเดียว
+
+### แผงตั้งค่า (Fn+F12)
+
+กดปุ่มในแผงครั้งเดียว ค่าจะเปลี่ยนและถูกจำไว้ทันที ซ่อนแผงได้ด้วย Fn+F12, Esc หรือคลิกที่อื่น ใช้ปุ่มลูกศรแทนเมาส์ได้
+
+- **พัดลม** เงียบ, ปกติ หรือ แรง พร้อมรอบพัดลม CPU และ GPU
+- **ชาร์จแบตไม่เกิน** 60%, 80% หรือ 100% firmware ไม่บอกค่าที่ตั้งอยู่ แผงจึงแสดงค่าที่เลือกใน VivoFn ครั้งล่าสุด และยังไม่เลือกปุ่มใดจนกว่าจะกดครั้งแรก
+
+### จำสถานะหลังรีสตาร์ต
+
+VivoFn บันทึกค่าล่าสุดไว้ใน `config.toml` ข้าง `VivoFn.exe` (ปกติคือ `C:\Program Files\VivoFn\config.toml`) และคืนค่าให้หลังลงชื่อเข้าใช้ Windows ทุกผู้ใช้ในเครื่องใช้ค่าชุดเดียวกัน
+
+```toml
+mic_muted = false
+touchpad = true
+keyboard_light = 2          # 0-3
+fn_mode = "hotkeys"         # "hotkeys", "f1-f12"
+fan_mode = "quiet"          # "quiet", "normal", "performance"
+charge_limit = 80           # 60, 80, 100
+```
+
+แก้ไฟล์ด้วย Notepad ได้ มีผลหลังลงชื่อเข้าใช้ครั้งถัดไป service สร้างไฟล์นี้และเปิดสิทธิ์เขียนให้ผู้ใช้เฉพาะไฟล์นี้ไฟล์เดียว โฟลเดอร์โปรแกรมยังถูกป้องกันตามปกติ
+
+- **ไมค์ (F9)** ถ้าปิดเสียงไว้จะปิดเสียงไมค์เริ่มต้นให้อีกครั้ง โปรแกรมจะไม่เปิดเสียงไมค์ให้เองตอนเริ่ม
+- **ทัชแพด (F6)** คืนค่าเปิดหรือปิด รวมถึงค่าที่เปลี่ยนใน Windows Settings ขณะ VivoFn ทำงาน
+- **ไฟคีย์บอร์ด (F7)** และ **โหมด Fn (Fn+Esc)** คืนค่าที่เลือกด้วยปุ่มครั้งล่าสุด
+- **พัดลมและลิมิตแบต (F12)** คืนค่าหลังลงชื่อเข้าใช้และหลังเครื่องตื่นจากสลีป ระหว่างบูตก่อนลงชื่อเข้าใช้ แบตอาจชาร์จเกินลิมิตชั่วคราว
+- **กล้อง (F10)** Windows จำสถานะปิดอุปกรณ์ไว้เอง VivoFn จึงไม่สั่งซ้ำและไม่ขึ้น UAC ตอนเริ่ม
+
+หากต้องการล้างค่าที่จำไว้ ให้ลบเนื้อหาใน `config.toml` แล้วบันทึก ไฟล์นี้คงอยู่หลังอัปเดตหรือถอนโปรแกรม
 
 F9 มีผลเฉพาะอุปกรณ์ไมค์เริ่มต้นของ Windows ปุ่ม mute ในแอปประชุมอาจแยกกัน F10 ใช้ PnPUtil ของ Windows เพื่อสลับอุปกรณ์กล้อง Sonix รุ่นที่รองรับทั้งระบบ อาจขึ้น UAC การปิดกล้องจะคงอยู่แม้ถอนโปรแกรม เปิดกลับได้ใน Device Manager → Cameras → Integrated Camera → Enable device หากสงสัยให้ตรวจสถานะจริงใน Windows
 
@@ -40,15 +70,15 @@ Use Windows x64, a Rust GNU toolchain with Cargo, PowerShell and Windows Install
 .\packaging\Build-Msi.ps1
 ```
 
-The two ignored tests physically change the keyboard light or touchpad and restore the original state. Run them only on the target machine when it is idle. The script runs the tests and writes the verified MSI and SHA-256 file to `target/package/`. These generated files stay out of Git.
+The ignored tests change real hardware: the keyboard light, touchpad or fan mode, which they restore, and the charge limit, which `hidden_panel_applies_clicks_and_keys` leaves at 100%. Run them only on the target machine when it is idle. The script runs the tests and writes the verified MSI and SHA-256 file to `target/package/`. These generated files stay out of Git.
 
 ## Publish a release
 
-Update the version in `Cargo.toml`, refresh `Cargo.lock` with `cargo check --offline`, and commit both files. Use a stable numeric version such as `0.6.4`. The release workflow checks that the tag matches the crate version. The MSI ProductCode is derived from that version and the UpgradeCode stays fixed.
+Update the version in `Cargo.toml`, refresh `Cargo.lock` with `cargo check --offline`, and commit both files. Use a stable numeric version such as `0.7.0`. The release workflow checks that the tag matches the crate version. The MSI ProductCode is derived from that version and the UpgradeCode stays fixed.
 
 ```powershell
-git tag -a v0.6.4 -m "VivoFn 0.6.4"
-git push --atomic origin main refs/tags/v0.6.4
+git tag -a v0.7.0 -m "VivoFn 0.7.0"
+git push --atomic origin main refs/tags/v0.7.0
 ```
 
 [GitHub Actions](https://github.com/dvgamerr-app/VivoFn/actions/workflows/release.yml) builds the Windows x64 MSI and checks its contents. [git-cliff](https://git-cliff.org/) uses `cliff.toml` and the complete Git history to generate notes for this tag and a [full changelog](https://github.com/dvgamerr-app/VivoFn/releases/latest/download/CHANGELOG.md). Each [GitHub Release](https://github.com/dvgamerr-app/VivoFn/releases) includes the installer, `SHA256SUMS` and `CHANGELOG.md`. Use descriptive commit subjects because each one appears in the release notes.
@@ -61,7 +91,7 @@ Get-Service VivoFn
 & "$env:ProgramFiles\VivoFn\VivoFn.exe" --info
 ```
 
-For portable use, run the executable without arguments before installing the service. Use `--probe` to inspect firmware events, `--hotkeys-first` or `--fkeys-first` to explicitly choose a keyboard layer. Avoid running a portable copy at the same time as the installed service.
+For portable use, run the executable without arguments before installing the service. Use `--probe` to inspect firmware events, `--hotkeys-first` or `--fkeys-first` to explicitly choose a keyboard layer. Use `--panel` to open the settings panel without the hotkey agent. Avoid running a portable copy at the same time as the installed service.
 
 ### Technical references
 

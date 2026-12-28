@@ -3,7 +3,9 @@ mod service;
 mod upgrade;
 mod com;
 mod device;
+mod panel;
 mod privacy;
+mod state;
 
 use std::{ffi::c_void,io,ptr::null_mut,thread,time::{Duration,Instant}};
 
@@ -36,11 +38,6 @@ extern "system" {
     fn CreateMutexW(attrs:Handle,owner:i32,name:*const u16)->Handle;
     fn GetLastError()->u32;
 }
-#[link(name="shell32")]
-extern "system" {
-    fn ShellExecuteW(hwnd:Handle,op:*const u16,file:*const u16,args:*const u16,
-        dir:*const u16,show:i32)->isize;
-}
 
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain([0]).collect()}
 
@@ -49,6 +46,15 @@ enum Action {Pad,Light,Mic,Camera,Settings,FnLock}
 use Action::*;
 const SHORTCUTS:[(u8,Action);4]=[(b'T',Pad),(b'K',Light),(b'M',Mic),(b'S',Settings)];
 
+fn state_key(action:Action)->Option<state::Key>{
+    match action {
+        Mic=>Some(state::Key::Mic),
+        Pad=>Some(state::Key::Pad),
+        Light=>Some(state::Key::Light),
+        FnLock=>Some(state::Key::Fn),
+        Camera|Settings=>None
+    }
+}
 fn decode(code:u32)->Option<Action>{
     match code {
         0x4e=>Some(FnLock),
@@ -67,13 +73,7 @@ fn perform(action:Action,modes:&mut device::FnMode)->Result<String,String>{
         Light=>device::light(true),
         Mic=>com::mic(true),
         Camera=>com::with_shell(privacy::toggle_camera),
-        Settings=>{
-            let n=std::ptr::null();
-            let result=unsafe{ShellExecuteW(null_mut(),wide("open").as_ptr(),
-                wide("ms-settings:").as_ptr(),n,n,1)};
-            if result<=32 {Err(format!("Settings error {result}"))}
-            else {Ok("Windows Settings".into())}
-        }
+        Settings=>panel::toggle().map(|()|String::new()),
     }
 }
 
@@ -137,6 +137,7 @@ fn watch(tid:u32,agent:bool) {
     if !init_keys() {
         println!("INIT not confirmed. Check the VivoFn service and ATKACPI driver.");
     }
+    state::FIRMWARE_READY.store(true,std::sync::atomic::Ordering::Release);
     let emit=|id:u32| unsafe {
         if PostThreadMessageW(tid,EVENT,id as usize,0)==0 {println!("Fn event {id:#x}: {}",io::Error::last_os_error());}
     };
@@ -176,7 +177,7 @@ fn run(probe:bool,agent:bool)->Result<(),String>{
         println!("Probe only. Press Fn keys. No actions will run.");
     } else {
         println!("Fn+Esc switches Hotkeys first / F1-F12 first. Hold Fn for the other layer.");
-        println!("Hotkeys: F6 touchpad | F7 light | F9 mic | F10 camera | F12 Settings");
+        println!("Hotkeys: F6 touchpad | F7 light | F9 mic | F10 camera | F12 VivoFn settings");
         for (i,(key,action)) in SHORTCUTS.iter().enumerate() {
             let ok=unsafe{RegisterHotKey(n,i as i32+1,0x4003,*key as u32)};
             let state=if ok==0 {"UNAVAILABLE"} else {"ready"};
@@ -184,7 +185,11 @@ fn run(probe:bool,agent:bool)->Result<(),String>{
         }
     }
     println!("Minimize to keep running. Close this window to stop.");
+    if !probe {
+        if let Err(e)=panel::create(false) {println!("Settings panel: {e}");}
+    }
     let mut modes=device::FnMode::default();
+    let mut memory=state::Memory::load();
     let mut leds=privacy::Indicators::default();
     let mut camera_job:Option<thread::JoinHandle<Result<String,String>>>=None;
     let timer=if probe {0} else {
@@ -221,6 +226,10 @@ fn run(probe:bool,agent:bool)->Result<(),String>{
                 Some(SHORTCUTS[msg.wparam-1].1)
             }
             WM_TIMER if timer!=0 && msg.hwnd==0 && msg.wparam==timer=>{
+                for error in memory.tick(&mut modes) {
+                    println!("{error}");
+                    if agent {diagnostic(&error);}
+                }
                 if camera_job.as_ref().is_some_and(|j|j.is_finished()){
                     let result=camera_job.take().unwrap().join()
                         .unwrap_or_else(|_|Err("Camera worker stopped".into()));
@@ -252,13 +261,26 @@ fn run(probe:bool,agent:bool)->Result<(),String>{
             continue;
         }
         let result=perform(a,&mut modes);
+        if let (Some(key),true)=(state_key(a),result.is_ok()) {
+            memory.pressed(key);
+            state::remember(key);
+        }
+        if a==Settings && result.is_ok() {continue;} // the panel is its own feedback
         if a==Mic {leds.refresh(camera_job.is_some(),true);}
         show_result(osd,a,result,agent);
     }
 }
 
-fn main(){
+// The panel alone, for use without the hotkey agent. Exits when it is hidden.
+fn panel_only()->Result<(),String>{
+    panel::create(true)?;
+    panel::toggle()?;
+    let mut msg=Msg::default();
+    while unsafe{GetMessageW(&mut msg,null_mut(),0,0)}>0 {unsafe{DispatchMessageW(&msg);}}
+    Ok(())
+}
 
+fn main(){
     let mode=std::env::args().nth(1);
     if mode.as_deref()==Some("--after-service-stop"){
         if upgrade::after_stop().is_err(){std::process::exit(1);}
@@ -272,6 +294,10 @@ fn main(){
         if run(false,true).is_err(){std::process::exit(1);}
         return;
     }
+    if mode.as_deref()==Some("--panel"){
+        if panel_only().is_err(){std::process::exit(1);}
+        return;
+    }
     if mode.as_deref()==Some("--check-link"){
         std::process::exit(if service::connected() && service::running_pid().is_some(){0}else{3});
     }
@@ -283,7 +309,7 @@ fn main(){
             lines.push(item.unwrap_or_else(|e|e));
         }
         lines.push(last_result());
-        lines.push("\nFn+Esc   Switch function key mode\nF6   Touchpad       F7   Keyboard light\nF9   Microphone    F10   Camera\nF12   Settings".into());
+        lines.push("\nFn+Esc   Switch function key mode\nF6   Touchpad       F7   Keyboard light\nF9   Microphone    F10   Camera\nF12   Fan and battery settings".into());
         unsafe{MessageBoxW(null_mut(),wide(&lines.join("\n")).as_ptr(),wide(concat!("VivoFn ",env!("CARGO_PKG_VERSION"))).as_ptr(),0x40);}
         return;
     }

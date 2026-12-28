@@ -51,14 +51,61 @@ pub fn light(toggle:bool) -> Result<String,String> {
     let dev=Atk::open()?;
     let mut level=dev.level()?;
     if toggle {
-        let next=(level+1)%4;
-        let result=dev.io(0x22240c,&[0x53564544,8,0x50021,0x80|next],64)?;
-        if result != 1 {return Err(format!("Light command returned {result:#x}"));}
-        std::thread::sleep(std::time::Duration::from_millis(90));
-        level=dev.level()?;
-        if level!=next {return Err(format!("Expected light {next}, read {level}"));}
+        level=(level+1)%4;
+        write_light(&dev,level)?;
     }
     Ok(format!("Keyboard light  {level} / 3"))
+}
+fn write_light(dev:&Atk,next:u32)->Result<(),String>{
+    let result=dev.io(0x22240c,&[0x53564544,8,0x50021,0x80|next],64)?;
+    if result != 1 {return Err(format!("Light command returned {result:#x}"));}
+    std::thread::sleep(std::time::Duration::from_millis(90));
+    let level=dev.level()?;
+    if level!=next {return Err(format!("Expected light {next}, read {level}"));}
+    Ok(())
+}
+pub fn light_level()->Result<u32,String>{Atk::open()?.level()}
+pub fn set_light(level:u32)->Result<(),String>{
+    // Write even if the level matches: the readback may outlive the real light.
+    write_light(&Atk::open()?,level)
+}
+
+// K6500ZE.303 DSDT: WMNB.DEVS passes 0x110019 to FANL and 0x120057 to SRSC.
+// 0 = standard, 1 = whisper, 2 = performance. DSTS returns the mode in the low
+// byte. The charge limit has no readback: DSTS only lists capability flags.
+const FAN_MODE:u32=0x00110019;
+const FAN_CPU:u32=0x00110013;
+const FAN_GPU:u32=0x00110014;
+const CHARGE_LIMIT:u32=0x00120057;
+
+fn decode_fan_mode(value:u32)->Result<u32,String>{
+    let mode=value&0xff;
+    if value&0x10000==0 || mode>2 {Err(format!("Unsupported fan mode status {value:#x}"))} else {Ok(mode)}
+}
+fn decode_rpm(value:u32)->Result<u32,String>{
+    if value&0x10000==0 {Err(format!("Unsupported fan speed status {value:#x}"))} else {Ok((value&0xffff)*100)}
+}
+pub fn fan_mode()->Result<u32,String>{
+    decode_fan_mode(Atk::open()?.io(0x22240c,&[0x53545344,8,FAN_MODE,0],64)?)
+}
+pub fn fan_rpm()->Result<(u32,u32),String>{
+    let dev=Atk::open()?;
+    let read=|id|decode_rpm(dev.io(0x22240c,&[0x53545344,8,id,0],64)?);
+    Ok((read(FAN_CPU)?,read(FAN_GPU)?))
+}
+pub fn set_fan_mode(mode:u32)->Result<(),String>{
+    if mode>2 {return Err(format!("Invalid fan mode {mode}"));}
+    let ack=Atk::open()?.io(0x22240c,&[0x53564544,8,FAN_MODE,mode],64)?;
+    if ack!=1 {return Err(format!("Firmware rejected fan mode ({ack:#x})"));}
+    let read=fan_mode()?;
+    if read!=mode {return Err(format!("Expected fan mode {mode}, read {read}"));}
+    Ok(())
+}
+pub fn set_battery_limit(percent:u32)->Result<(),String>{
+    if !matches!(percent,60|80|100) {return Err(format!("Invalid charge limit {percent}"));}
+    let ack=Atk::open()?.io(0x22240c,&[0x53564544,8,CHARGE_LIMIT,percent],64)?;
+    if ack!=1 {return Err(format!("Firmware rejected charge limit ({ack:#x})"));}
+    Ok(())
 }
 
 // SPI_GETTOUCHPADPARAMETERS returns capability and status flags in word 3.
@@ -73,6 +120,7 @@ extern "system" {
 extern "system" {
     fn SendInput(count:u32, input:*const KeyInput, size:i32)->u32;
     fn GetAsyncKeyState(vkey:i32)->i16;
+    fn GetShellWindow()->Handle;
 }
 
 // INPUT on Windows x64. The union reserves 32 bytes for MOUSEINPUT even
@@ -88,6 +136,13 @@ const _: [();40]=[();std::mem::size_of::<KeyInput>()];
 fn key(vk:u16, up:bool)->KeyInput {
     let flags=if vk==0x5b {1} else {0} | if up {2} else {0};
     KeyInput{kind:1,alignment:0,vk,scan:0,flags,time:0,reserved:0,extra:0,union_tail:0}
+}
+
+// Firmware keys are not window input, so Windows would refuse to focus the
+// settings panel. An empty mouse event makes this the latest input process.
+pub fn claim_input(){
+    let empty=KeyInput{kind:0,alignment:0,vk:0,scan:0,flags:0,time:0,reserved:0,extra:0,union_tail:0};
+    unsafe{SendInput(1,&empty,std::mem::size_of::<KeyInput>() as i32);}
 }
 
 fn pad_keys()->[KeyInput;6] {
@@ -169,6 +224,14 @@ pub fn pad(toggle:bool)->Result<String,String> {
     }.into())
 }
 
+pub fn pad_enabled()->Result<bool,String>{read_pad().map(|(enabled,_)|enabled)}
+pub fn set_pad(enabled:bool)->Result<(),String>{
+    if pad_enabled()?!=enabled {pad(true)?;}
+    Ok(())
+}
+// The Windows shell handles the touchpad chord. It loads after sign-in.
+pub fn shell_ready()->bool{unsafe{!GetShellWindow().is_null()}}
+
 #[cfg(test)]
 mod pad_tests {
     use super::*;
@@ -220,6 +283,15 @@ pub fn listen(mut emit:impl FnMut(u32)) -> Result<(),String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn measured_fans(){
+        for mode in 0..3 {assert_eq!(decode_fan_mode(0x02070000|mode),Ok(mode));}
+        assert!(decode_fan_mode(0x02070003).is_err());
+        assert!(decode_fan_mode(0).is_err());
+        assert_eq!(decode_rpm(0x1002e),Ok(4600));
+        assert!(decode_rpm(0).is_err());
+        assert!(set_fan_mode(3).is_err());
+        assert!(set_battery_limit(0).is_err());
+    }
     #[test] fn measured_levels(){
         assert_eq!(decode_light(0x158000),Ok(0));
         assert_eq!(decode_light(0x158001),Ok(1));
@@ -238,6 +310,16 @@ pub fn init() -> Result<u32,String> {
 #[cfg(test)]
 mod live_tests {
     use super::*;
+    #[test]
+    #[ignore = "Changes the real fan mode, then restores its initial state"]
+    fn fan_round_trip() {
+        let saved=fan_mode().unwrap();
+        let results=[1,2,0].map(set_fan_mode);
+        let restored=set_fan_mode(saved);
+        println!("initial {saved}, results {results:?}, restored {restored:?}");
+        assert!(results.iter().all(Result::is_ok) && restored.is_ok());
+        assert_eq!(fan_mode(),Ok(saved));
+    }
     #[test]
     #[ignore = "Requires a K6500ZE with the keyboard not in use"]
     fn light_round_trip() {
@@ -301,7 +383,8 @@ mod led_tests {
 
 // K6500ZE.303 _QD5 emits 0x4e. The EC handles the entire top row, including
 // F1 sound mute. DSTS remained 0x10000 for both physically verified modes.
-// Do not force a startup mode or use DSTS alone as a live toggle state.
+// Do not use DSTS alone as a live toggle state. At startup, apply only a mode
+// that the user chose earlier (state.rs), never a default.
 const FN_MODE:u32=0x00100023;
 
 #[derive(Copy,Clone,Debug,PartialEq,Eq)]
@@ -331,7 +414,7 @@ fn firmware_hint(value:u32)->Result<Layer,String> {
 #[link(name="kernel32")]
 extern "system" {fn GetTickCount64()->u64;}
 
-// A hint for the next Fn+Esc only. Never write an old setting during startup.
+// A hint for the next Fn+Esc only. state.rs keeps the choice across restarts.
 // Ignore last boot's file or malformed data. A wall-clock adjustment can
 // invalidate the hint, but cannot change the hardware by itself.
 fn boot_epoch()->u64 {
@@ -389,6 +472,7 @@ impl FnMode {
         let ack=dev.io(0x22240c,&[0x53564544,8,FN_MODE,next.command()],64)?;
         if ack!=1 {return Err(format!("Firmware rejected Fn mode ({ack:#x})"));}
         self.last=Some((hint,next));
+        crate::state::save(crate::state::Key::Fn,next.command());
         if let Err(e)=remember_mode(hint,next) {
             eprintln!("Fn mode will be remembered only in this window: {e}");
         }

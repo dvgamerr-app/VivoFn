@@ -15,6 +15,7 @@ const I_VOLUME:Guid=Guid(0x5cdf2c82,0x841e,0x4546,[0x97,0x22,0x0c,0xf7,0x40,0x78
 extern "system" {
     fn CoInitializeEx(reserved:P,flags:u32)->Hr;
     fn CoUninitialize();
+    fn CoTaskMemFree(p:P);
     fn CoCreateInstance(class:&Guid,outer:P,context:u32,id:&Guid,out:*mut P)->Hr;
     fn CoSetProxyBlanket(proxy:P,auth:u32,authz:u32,name:P,level:u32,imp:u32,
         identity:P,capabilities:u32)->Hr;
@@ -66,6 +67,10 @@ pub fn mic(toggle:bool)->ResultOf<String>{
     mic_state(toggle).map(|muted| if muted {"Default mic  MUTED"} else {"Default mic  UNMUTED"}.into())
 }
 pub fn mic_state(toggle:bool)->ResultOf<bool>{
+    mic_endpoint(|muted|muted!=toggle).map(|(_,muted)|muted)
+}
+// Choose the new mute state from the current one. Returns the endpoint ID too.
+pub fn mic_endpoint(choose:impl FnOnce(bool)->bool)->ResultOf<(String,bool)>{
     let _apt=Apartment::new()?;
     unsafe {
         let devices=Obj::create(&ENUMERATOR,&I_ENUMERATOR)?;
@@ -74,6 +79,14 @@ pub fn mic_state(toggle:bool)->ResultOf<bool>{
         let mut p=null_mut();
         check(default_endpoint(devices.0,1,0,&mut p),"Default capture endpoint")?;
         let endpoint=Obj::take(p)?;
+        let get_id:unsafe extern "system" fn(P,*mut *mut u16)->Hr=
+            std::mem::transmute(endpoint.slot(5));
+        let mut text:*mut u16=null_mut();
+        check(get_id(endpoint.0,&mut text),"Capture endpoint ID")?;
+        if text.is_null(){return Err("Missing capture endpoint ID".into());}
+        let len=(0..).take_while(|&i|*text.add(i)!=0).count();
+        let id=String::from_utf16_lossy(std::slice::from_raw_parts(text,len));
+        CoTaskMemFree(text.cast());
         let activate:unsafe extern "system" fn(P,&Guid,u32,P,*mut P)->Hr=
             std::mem::transmute(endpoint.slot(3));
         p=null_mut();
@@ -83,13 +96,13 @@ pub fn mic_state(toggle:bool)->ResultOf<bool>{
         let get:unsafe extern "system" fn(P,*mut i32)->Hr=std::mem::transmute(volume.slot(15));
         let mut muted=0;
         check(get(volume.0,&mut muted),"GetMute")?;
-        if toggle {
-            let wanted=(muted==0) as i32;
-            check(set(volume.0,wanted,null_mut()),"SetMute")?;
+        let wanted=choose(muted!=0);
+        if wanted!=(muted!=0) {
+            check(set(volume.0,wanted as i32,null_mut()),"SetMute")?;
             check(get(volume.0,&mut muted),"Verify mute")?;
-            if (muted!=0)!=(wanted!=0) {return Err("Mute state did not change".into());}
+            if (muted!=0)!=wanted {return Err("Mute state did not change".into());}
         }
-        Ok(muted!=0)
+        Ok((id,muted!=0))
     }
 }
 
