@@ -27,7 +27,9 @@ $upgrade='{83925C8A-D35F-4197-BB82-8A764E5D9E3A}'
 $product=if($version -eq '0.6.3'){
     '{B13EC6E3-CA58-4F43-AECE-31B005CE0603}'
 }else{
-    '{{B13EC6E3-CA58-4F43-AECE-31B1{0:X2}{1:X2}{2:X4}}}' -f $v.Major,$v.Minor,$v.Build
+    # Add the closing brace separately. Windows PowerShell reads {2:X4}}} as the
+    # format "X4}" and writes that text into the GUID instead of the number.
+    '{B13EC6E3-CA58-4F43-AECE-31B1'+('{0:X2}{1:X2}{2:X4}' -f $v.Major,$v.Minor,$v.Build)+'}'
 }
 $component='{29738C9D-9D71-45A6-BC23-579E990D627F}'
 Copy-Item -LiteralPath $exe -Destination (Join-Path $work 'VivoFnBin') -Force

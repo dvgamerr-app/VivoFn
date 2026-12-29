@@ -85,13 +85,32 @@ unsafe extern "system" fn start(_:u32,_:*mut *mut u16){
 }
 
 fn serve(h:Handle)->io::Result<()>{
+    crate::state::create_config();
     // A delayed driver at boot should not leave the keyboard disabled.
     // Keep the SCM thread responsive even if the WMI provider stalls.
     thread::Builder::new().name("firmware-init".into()).spawn(||{
+        // Load config.toml here too: the desktop agent starts only after
+        // sign-in, and Windows delays it further.
         let mut retry=Some(Instant::now());
+        let mut ready=false;
+        let mut tries=0;
         while !STOP.load(Ordering::Acquire) {
-            if REINIT.swap(false,Ordering::AcqRel) || retry.is_some_and(|at|Instant::now()>=at){
-                retry=if crate::init_keys(){None}else{Some(Instant::now()+Duration::from_secs(10))};
+            if REINIT.swap(false,Ordering::AcqRel) {
+                retry=Some(Instant::now());
+                ready=false;
+                tries=0;
+            }
+            if retry.is_some_and(|at|Instant::now()>=at) {
+                ready=ready || crate::init_keys();
+                let done=ready && crate::state::restore_firmware().is_ok();
+                tries+=1;
+                // Every 2 seconds for the first minute. After that, only
+                // INIT is worth waiting for.
+                retry=match (done,tries<30) {
+                    (true,_)=>None,
+                    (false,true)=>Some(Instant::now()+Duration::from_secs(2)),
+                    (false,false)=>(!ready).then(||Instant::now()+Duration::from_secs(10)),
+                };
             }
             thread::sleep(Duration::from_millis(500));
         }

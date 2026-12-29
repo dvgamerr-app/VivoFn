@@ -1,5 +1,6 @@
 use std::{fs::OpenOptions, io, os::windows::io::AsRawHandle, ptr::null_mut};
 use std::ffi::c_void;
+use crate::lang::pick;
 
 type Handle = *mut c_void;
 #[link(name="kernel32")]
@@ -51,14 +52,68 @@ pub fn light(toggle:bool) -> Result<String,String> {
     let dev=Atk::open()?;
     let mut level=dev.level()?;
     if toggle {
-        let next=(level+1)%4;
-        let result=dev.io(0x22240c,&[0x53564544,8,0x50021,0x80|next],64)?;
-        if result != 1 {return Err(format!("Light command returned {result:#x}"));}
-        std::thread::sleep(std::time::Duration::from_millis(90));
-        level=dev.level()?;
-        if level!=next {return Err(format!("Expected light {next}, read {level}"));}
+        level=(level+1)%4;
+        write_light(&dev,level)?;
     }
-    Ok(format!("Keyboard light  {level} / 3"))
+    Ok(light_text(level))
+}
+pub fn light_text(level:u32)->String{
+    if level==0 {pick("Keyboard light: off","ไฟคีย์บอร์ด: ปิด").into()}
+    else {format!("{} {level}/3",pick("Keyboard light: level","ไฟคีย์บอร์ด: ระดับ"))}
+}
+fn write_light(dev:&Atk,next:u32)->Result<(),String>{
+    let result=dev.io(0x22240c,&[0x53564544,8,0x50021,0x80|next],64)?;
+    if result != 1 {return Err(format!("Light command returned {result:#x}"));}
+    std::thread::sleep(std::time::Duration::from_millis(90));
+    let level=dev.level()?;
+    if level!=next {return Err(format!("Expected light {next}, read {level}"));}
+    Ok(())
+}
+pub fn light_level()->Result<u32,String>{Atk::open()?.level()}
+pub fn set_light(level:u32)->Result<(),String>{
+    // Write even if the level matches: the readback may outlive the real light.
+    write_light(&Atk::open()?,level)
+}
+
+// K6500ZE.303 DSDT: WMNB.DEVS passes 0x110019 to FANL and 0x120057 to SRSC.
+// 0 = standard, 1 = whisper, 2 = performance. DSTS returns the mode in the low
+// byte. The charge limit has no readback: DSTS only lists capability flags.
+const FAN_MODE:u32=0x00110019;
+const FAN_CPU:u32=0x00110013;
+const FAN_GPU:u32=0x00110014;
+const CHARGE_LIMIT:u32=0x00120057;
+
+fn decode_fan_mode(value:u32)->Result<u32,String>{
+    let mode=value&0xff;
+    if value&0x10000==0 || mode>2 {Err(format!("Unsupported fan mode status {value:#x}"))} else {Ok(mode)}
+}
+fn decode_rpm(value:u32)->Result<u32,String>{
+    if value&0x10000==0 {Err(format!("Unsupported fan speed status {value:#x}"))} else {Ok((value&0xffff)*100)}
+}
+pub fn fan_mode()->Result<u32,String>{
+    decode_fan_mode(Atk::open()?.io(0x22240c,&[0x53545344,8,FAN_MODE,0],64)?)
+}
+// CPU and GPU. The firmware reports 0, without the presence bit, for the GPU
+// fan at times. That must not hide the CPU fan.
+pub fn fan_rpm()->[Option<u32>;2]{
+    let Ok(dev)=Atk::open() else {return [None;2];};
+    [FAN_CPU,FAN_GPU].map(|id|{
+        dev.io(0x22240c,&[0x53545344,8,id,0],64).and_then(decode_rpm).ok()
+    })
+}
+pub fn set_fan_mode(mode:u32)->Result<(),String>{
+    if mode>2 {return Err(format!("Invalid fan mode {mode}"));}
+    let ack=Atk::open()?.io(0x22240c,&[0x53564544,8,FAN_MODE,mode],64)?;
+    if ack!=1 {return Err(format!("Firmware rejected fan mode ({ack:#x})"));}
+    let read=fan_mode()?;
+    if read!=mode {return Err(format!("Expected fan mode {mode}, read {read}"));}
+    Ok(())
+}
+pub fn set_battery_limit(percent:u32)->Result<(),String>{
+    if !matches!(percent,60|80|100) {return Err(format!("Invalid charge limit {percent}"));}
+    let ack=Atk::open()?.io(0x22240c,&[0x53564544,8,CHARGE_LIMIT,percent],64)?;
+    if ack!=1 {return Err(format!("Firmware rejected charge limit ({ack:#x})"));}
+    Ok(())
 }
 
 // SPI_GETTOUCHPADPARAMETERS returns capability and status flags in word 3.
@@ -73,6 +128,7 @@ extern "system" {
 extern "system" {
     fn SendInput(count:u32, input:*const KeyInput, size:i32)->u32;
     fn GetAsyncKeyState(vkey:i32)->i16;
+    fn GetShellWindow()->Handle;
 }
 
 // INPUT on Windows x64. The union reserves 32 bytes for MOUSEINPUT even
@@ -88,6 +144,13 @@ const _: [();40]=[();std::mem::size_of::<KeyInput>()];
 fn key(vk:u16, up:bool)->KeyInput {
     let flags=if vk==0x5b {1} else {0} | if up {2} else {0};
     KeyInput{kind:1,alignment:0,vk,scan:0,flags,time:0,reserved:0,extra:0,union_tail:0}
+}
+
+// Firmware keys are not window input, so Windows would refuse to focus the
+// settings panel. An empty mouse event makes this the latest input process.
+pub fn claim_input(){
+    let empty=KeyInput{kind:0,alignment:0,vk:0,scan:0,flags:0,time:0,reserved:0,extra:0,union_tail:0};
+    unsafe{SendInput(1,&empty,std::mem::size_of::<KeyInput>() as i32);}
 }
 
 fn pad_keys()->[KeyInput;6] {
@@ -117,12 +180,15 @@ fn read_pad()->Result<(bool,bool),String>{
     Ok((enabled,suppressed))
 }
 
+pub fn held_keys()->&'static str{
+    pick("release Ctrl, Alt, Shift and Win, then try again","ปล่อยปุ่ม Ctrl, Alt, Shift และ Win แล้วลองใหม่")
+}
 fn wait_modifiers()->Result<(),String>{
     // The fallback Ctrl+Alt+T must be released before Windows sees Ctrl+Win+F24.
     let start=std::time::Instant::now();
     while [0x10,0x11,0x12,0x5b,0x5c,0x87].iter().any(|&vk|unsafe{GetAsyncKeyState(vk)<0}){
         if start.elapsed()>=std::time::Duration::from_secs(2){
-            return Err("Release Ctrl, Alt, Shift and Win, then retry".into());
+            return Err(held_keys().into());
         }
         std::thread::sleep(std::time::Duration::from_millis(15));
     }
@@ -162,12 +228,23 @@ pub fn pad(toggle:bool)->Result<String,String> {
             }
         }
     }
-    Ok(match state {
-        (false,_)=>"Touchpad  OFF",
-        (true,true)=>"Touchpad  ON (mouse connected)",
-        (true,false)=>"Touchpad  ON"
-    }.into())
+    Ok(pad_text(state).into())
 }
+pub fn pad_text(state:(bool,bool))->&'static str{
+    match state {
+        (false,_)=>pick("Touchpad: off","ทัชแพด: ปิด"),
+        (true,true)=>pick("Touchpad: on (paused while a mouse is connected)","ทัชแพด: เปิด (พักไว้ขณะต่อเมาส์)"),
+        (true,false)=>pick("Touchpad: on","ทัชแพด: เปิด"),
+    }
+}
+
+pub fn pad_enabled()->Result<bool,String>{read_pad().map(|(enabled,_)|enabled)}
+pub fn set_pad(enabled:bool)->Result<(),String>{
+    if pad_enabled()?!=enabled {pad(true)?;}
+    Ok(())
+}
+// The Windows shell handles the touchpad chord. It loads after sign-in.
+pub fn shell_ready()->bool{unsafe{!GetShellWindow().is_null()}}
 
 #[cfg(test)]
 mod pad_tests {
@@ -220,6 +297,15 @@ pub fn listen(mut emit:impl FnMut(u32)) -> Result<(),String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn measured_fans(){
+        for mode in 0..3 {assert_eq!(decode_fan_mode(0x02070000|mode),Ok(mode));}
+        assert!(decode_fan_mode(0x02070003).is_err());
+        assert!(decode_fan_mode(0).is_err());
+        assert_eq!(decode_rpm(0x1002e),Ok(4600));
+        assert!(decode_rpm(0).is_err());
+        assert!(set_fan_mode(3).is_err());
+        assert!(set_battery_limit(0).is_err());
+    }
     #[test] fn measured_levels(){
         assert_eq!(decode_light(0x158000),Ok(0));
         assert_eq!(decode_light(0x158001),Ok(1));
@@ -238,6 +324,16 @@ pub fn init() -> Result<u32,String> {
 #[cfg(test)]
 mod live_tests {
     use super::*;
+    #[test]
+    #[ignore = "Changes the real fan mode, then restores its initial state"]
+    fn fan_round_trip() {
+        let saved=fan_mode().unwrap();
+        let results=[1,2,0].map(set_fan_mode);
+        let restored=set_fan_mode(saved);
+        println!("initial {saved}, results {results:?}, restored {restored:?}");
+        assert!(results.iter().all(Result::is_ok) && restored.is_ok());
+        assert_eq!(fan_mode(),Ok(saved));
+    }
     #[test]
     #[ignore = "Requires a K6500ZE with the keyboard not in use"]
     fn light_round_trip() {
@@ -301,7 +397,8 @@ mod led_tests {
 
 // K6500ZE.303 _QD5 emits 0x4e. The EC handles the entire top row, including
 // F1 sound mute. DSTS remained 0x10000 for both physically verified modes.
-// Do not force a startup mode or use DSTS alone as a live toggle state.
+// Do not use DSTS alone as a live toggle state. At startup, apply only a mode
+// that the user chose earlier (state.rs), never a default.
 const FN_MODE:u32=0x00100023;
 
 #[derive(Copy,Clone,Debug,PartialEq,Eq)]
@@ -309,8 +406,8 @@ pub enum Layer {Hotkeys,Function}
 impl Layer {
     pub fn label(self)->&'static str {
         match self {
-            Self::Hotkeys=>"Fn Lock ON  -  Hotkeys first",
-            Self::Function=>"Fn Lock OFF  -  F1-F12 first"
+            Self::Hotkeys=>pick("Top row: hotkeys","แถวปุ่มบน: ปุ่มลัด"),
+            Self::Function=>pick("Top row: F1–F12","แถวปุ่มบน: F1–F12"),
         }
     }
     fn opposite(self)->Self {
@@ -331,7 +428,7 @@ fn firmware_hint(value:u32)->Result<Layer,String> {
 #[link(name="kernel32")]
 extern "system" {fn GetTickCount64()->u64;}
 
-// A hint for the next Fn+Esc only. Never write an old setting during startup.
+// A hint for the next Fn+Esc only. state.rs keeps the choice across restarts.
 // Ignore last boot's file or malformed data. A wall-clock adjustment can
 // invalidate the hint, but cannot change the hardware by itself.
 fn boot_epoch()->u64 {
@@ -364,6 +461,14 @@ fn remember_mode(hint:Layer,mode:Layer)->Result<(),String>{
     std::fs::write(path,data).map_err(|e|e.to_string())
 }
 
+fn send_layer(dev:&Atk,layer:Layer)->Result<(),String>{
+    let ack=dev.io(0x22240c,&[0x53564544,8,FN_MODE,layer.command()],64)?;
+    if ack!=1 {return Err(format!("Firmware rejected Fn mode ({ack:#x})"));}
+    Ok(())
+}
+// For the service, which has no user session to remember the choice in.
+pub fn set_layer(layer:Layer)->Result<(),String>{send_layer(&Atk::open()?,layer)}
+
 #[derive(Default)]
 pub struct FnMode {last:Option<(Layer,Layer)>}
 impl FnMode {
@@ -374,8 +479,8 @@ impl FnMode {
     pub fn describe()->Result<String,String>{
         let hint=Self::hint(&Atk::open()?)?;
         Ok(match session_mode(hint) {
-            Some(m)=>format!("Last Fn selection: {}",m.label()),
-            None=>format!("Fn mode: firmware controlled (hint: {})",hint.label()),
+            Some(m)=>m.label().into(),
+            None=>format!("{} {}",hint.label(),pick("(from the laptop)","(ค่าจากเครื่อง)")),
         })
     }
 
@@ -386,9 +491,9 @@ impl FnMode {
             .or_else(||self.last.filter(|(h,_)|*h==hint).map(|(_,mode)|mode))
             .unwrap_or(hint);
         let next=explicit.unwrap_or_else(||previous.opposite());
-        let ack=dev.io(0x22240c,&[0x53564544,8,FN_MODE,next.command()],64)?;
-        if ack!=1 {return Err(format!("Firmware rejected Fn mode ({ack:#x})"));}
+        send_layer(&dev,next)?;
         self.last=Some((hint,next));
+        crate::state::save(crate::state::Key::Fn,next.command());
         if let Err(e)=remember_mode(hint,next) {
             eprintln!("Fn mode will be remembered only in this window: {e}");
         }

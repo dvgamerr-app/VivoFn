@@ -3,8 +3,13 @@ mod service;
 mod upgrade;
 mod com;
 mod device;
+mod lang;
+mod osd;
+mod panel;
 mod privacy;
+mod state;
 
+use lang::pick;
 use std::{ffi::c_void,io,ptr::null_mut,thread,time::{Duration,Instant}};
 
 type Handle=*mut c_void;
@@ -21,13 +26,7 @@ extern "system" {
     fn GetMessageW(msg:*mut Msg,h:Handle,min:u32,max:u32)->i32;
     fn DispatchMessageW(msg:*const Msg)->isize;
     fn PostThreadMessageW(id:u32,msg:u32,w:usize,l:isize)->i32;
-    fn CreateWindowExW(ex:u32,class:*const u16,title:*const u16,style:u32,
-        x:i32,y:i32,w:i32,h:i32,parent:Handle,menu:Handle,instance:Handle,param:Handle)->Handle;
-    fn GetSystemMetrics(index:i32)->i32;
-    fn ShowWindow(hwnd:Handle,cmd:i32)->i32;
-    fn SetWindowTextW(hwnd:Handle,title:*const u16)->i32;
     fn SetTimer(hwnd:Handle,id:usize,ms:u32,proc:Handle)->usize;
-    fn KillTimer(hwnd:Handle,id:usize)->i32;
 }
 #[link(name="kernel32")]
 extern "system" {
@@ -35,11 +34,6 @@ extern "system" {
     fn GetCurrentThreadId()->u32;
     fn CreateMutexW(attrs:Handle,owner:i32,name:*const u16)->Handle;
     fn GetLastError()->u32;
-}
-#[link(name="shell32")]
-extern "system" {
-    fn ShellExecuteW(hwnd:Handle,op:*const u16,file:*const u16,args:*const u16,
-        dir:*const u16,show:i32)->isize;
 }
 
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain([0]).collect()}
@@ -49,6 +43,15 @@ enum Action {Pad,Light,Mic,Camera,Settings,FnLock}
 use Action::*;
 const SHORTCUTS:[(u8,Action);4]=[(b'T',Pad),(b'K',Light),(b'M',Mic),(b'S',Settings)];
 
+fn state_key(action:Action)->Option<state::Key>{
+    match action {
+        Mic=>Some(state::Key::Mic),
+        Pad=>Some(state::Key::Pad),
+        Light=>Some(state::Key::Light),
+        FnLock=>Some(state::Key::Fn),
+        Camera|Settings=>None
+    }
+}
 fn decode(code:u32)->Option<Action>{
     match code {
         0x4e=>Some(FnLock),
@@ -67,13 +70,7 @@ fn perform(action:Action,modes:&mut device::FnMode)->Result<String,String>{
         Light=>device::light(true),
         Mic=>com::mic(true),
         Camera=>com::with_shell(privacy::toggle_camera),
-        Settings=>{
-            let n=std::ptr::null();
-            let result=unsafe{ShellExecuteW(null_mut(),wide("open").as_ptr(),
-                wide("ms-settings:").as_ptr(),n,n,1)};
-            if result<=32 {Err(format!("Settings error {result}"))}
-            else {Ok("Windows Settings".into())}
-        }
+        Settings=>panel::toggle().map(|()|String::new()),
     }
 }
 
@@ -102,20 +99,27 @@ fn last_result()->String{
     diagnostic_path().and_then(|path|std::fs::read_to_string(path).ok())
         .unwrap_or_default().chars().take(240).collect()
 }
-fn show_result(osd:Handle, a:Action, result:Result<String,String>, agent:bool) {
-    let label=result.unwrap_or_else(|e|{
-        println!("{a:?}: {e}");
-        format!("{a:?}: {e}")
-    });
-    if agent {diagnostic(&label);}
-    println!("{label}");
-    if !osd.is_null(){
-        unsafe {
-            SetWindowTextW(osd,wide(&label).as_ptr());
-            ShowWindow(osd,4);
-            SetTimer(osd,1,1450,null_mut());
-        }
-    }
+// Show only errors that the user can act on. The rest go to last-action.txt.
+fn failure(action:Action,error:&str)->String{
+    let name=match action {
+        Pad=>pick("Touchpad","ทัชแพด"),
+        Light=>pick("Keyboard light","ไฟคีย์บอร์ด"),
+        Mic=>pick("Microphone","ไมค์"),
+        Camera=>pick("Camera","กล้อง"),
+        Settings=>pick("Settings panel","แผงตั้งค่า"),
+        FnLock=>pick("Top row","แถวปุ่มบน"),
+    };
+    let clear=[device::held_keys(),privacy::cancelled()].contains(&error);
+    format!("{name}: {}",if clear {error} else {pick("could not change","เปลี่ยนไม่สำเร็จ")})
+}
+fn show_result(a:Action, result:Result<String,String>, agent:bool) {
+    let (label,detail)=match &result {
+        Ok(text)=>(text.clone(),text.clone()),
+        Err(e)=>(failure(a,e),format!("{a:?}: {e}")),
+    };
+    if agent {diagnostic(&detail);}
+    println!("{detail}");
+    osd::show(&label,result.is_err());
 }
 
 const EVENT:u32=0x8001;
@@ -137,6 +141,7 @@ fn watch(tid:u32,agent:bool) {
     if !init_keys() {
         println!("INIT not confirmed. Check the VivoFn service and ATKACPI driver.");
     }
+    state::FIRMWARE_READY.store(true,std::sync::atomic::Ordering::Release);
     let emit=|id:u32| unsafe {
         if PostThreadMessageW(tid,EVENT,id as usize,0)==0 {println!("Fn event {id:#x}: {}",io::Error::last_os_error());}
     };
@@ -151,13 +156,6 @@ fn watch(tid:u32,agent:bool) {
     }
 }
 
-unsafe fn popup()->Handle{
-    let n=null_mut();
-    // A non-activating, topmost STATIC window. Never steal focus from typing.
-    CreateWindowExW(0x08000088,wide("STATIC").as_ptr(),wide("").as_ptr(),
-        0x80800201,(GetSystemMetrics(0)-320)/2,GetSystemMetrics(1)-166,
-        320,52,n,n,n,n)
-}
 
 fn run(probe:bool,agent:bool)->Result<(),String>{
     let n=null_mut();
@@ -171,12 +169,11 @@ fn run(probe:bool,agent:bool)->Result<(),String>{
     unsafe{PeekMessageW(&mut msg,n,0,0,0);}
     let tid=unsafe{GetCurrentThreadId()};
     let mut last:Option<(Action,Instant)>=None;
-    let osd=if probe {n} else {unsafe{popup()}};
     if probe {
         println!("Probe only. Press Fn keys. No actions will run.");
     } else {
         println!("Fn+Esc switches Hotkeys first / F1-F12 first. Hold Fn for the other layer.");
-        println!("Hotkeys: F6 touchpad | F7 light | F9 mic | F10 camera | F12 Settings");
+        println!("Hotkeys: F6 touchpad | F7 light | F9 mic | F10 camera | F12 VivoFn settings");
         for (i,(key,action)) in SHORTCUTS.iter().enumerate() {
             let ok=unsafe{RegisterHotKey(n,i as i32+1,0x4003,*key as u32)};
             let state=if ok==0 {"UNAVAILABLE"} else {"ready"};
@@ -184,7 +181,12 @@ fn run(probe:bool,agent:bool)->Result<(),String>{
         }
     }
     println!("Minimize to keep running. Close this window to stop.");
+    if !probe {
+        if let Err(e)=osd::create() {println!("Hotkey messages: {e}");}
+        if let Err(e)=panel::create(false) {println!("Settings panel: {e}");}
+    }
     let mut modes=device::FnMode::default();
+    let mut memory=state::Memory::load();
     let mut leds=privacy::Indicators::default();
     let mut camera_job:Option<thread::JoinHandle<Result<String,String>>>=None;
     let timer=if probe {0} else {
@@ -221,19 +223,19 @@ fn run(probe:bool,agent:bool)->Result<(),String>{
                 Some(SHORTCUTS[msg.wparam-1].1)
             }
             WM_TIMER if timer!=0 && msg.hwnd==0 && msg.wparam==timer=>{
+                for error in memory.tick(&mut modes) {
+                    println!("{error}");
+                    if agent {diagnostic(&error);}
+                }
                 if camera_job.as_ref().is_some_and(|j|j.is_finished()){
                     let result=camera_job.take().unwrap().join()
                         .unwrap_or_else(|_|Err("Camera worker stopped".into()));
                     leds.refresh(false,true);
-                    show_result(osd,Camera,result,agent);
+                    show_result(Camera,result,agent);
                     last=Some((Camera,Instant::now()));
                 } else {
                     leds.refresh(camera_job.is_some(),false);
                 }
-                None
-            }
-            WM_TIMER if !osd.is_null() && msg.hwnd==osd as usize && msg.wparam==1=>{
-                unsafe {KillTimer(osd,1); ShowWindow(osd,0);}
                 None
             }
             _=>{unsafe{DispatchMessageW(&msg);} None}
@@ -252,13 +254,26 @@ fn run(probe:bool,agent:bool)->Result<(),String>{
             continue;
         }
         let result=perform(a,&mut modes);
+        if let (Some(key),true)=(state_key(a),result.is_ok()) {
+            memory.pressed(key);
+            state::remember(key);
+        }
+        if a==Settings && result.is_ok() {continue;} // the panel is its own feedback
         if a==Mic {leds.refresh(camera_job.is_some(),true);}
-        show_result(osd,a,result,agent);
+        show_result(a,result,agent);
     }
 }
 
-fn main(){
+// The panel alone, for use without the hotkey agent. Exits when it is hidden.
+fn panel_only()->Result<(),String>{
+    panel::create(true)?;
+    panel::toggle()?;
+    let mut msg=Msg::default();
+    while unsafe{GetMessageW(&mut msg,null_mut(),0,0)}>0 {unsafe{DispatchMessageW(&msg);}}
+    Ok(())
+}
 
+fn main(){
     let mode=std::env::args().nth(1);
     if mode.as_deref()==Some("--after-service-stop"){
         if upgrade::after_stop().is_err(){std::process::exit(1);}
@@ -268,22 +283,28 @@ fn main(){
         if service::dispatch().is_err(){std::process::exit(1);}
         return;
     }
+    lang::load();
     if mode.as_deref()==Some("--agent"){
         if run(false,true).is_err(){std::process::exit(1);}
+        return;
+    }
+    if mode.as_deref()==Some("--panel"){
+        if panel_only().is_err(){std::process::exit(1);}
         return;
     }
     if mode.as_deref()==Some("--check-link"){
         std::process::exit(if service::connected() && service::running_pid().is_some(){0}else{3});
     }
     if mode.as_deref()==Some("--info"){
-        let service=match service::running_pid(){Some(id)=>format!("Running (PID {id})"),None=>"Stopped or unavailable".into()};
-        let link=if service::connected(){"Connected"}else{"Disconnected"};
-        let mut lines=vec![format!("VivoFn service: {service}"),format!("Desktop agent: {link}"),String::new()];
+        let service=match service::running_pid(){Some(id)=>format!("{} (PID {id})",pick("running","ทำงานอยู่")),None=>pick("stopped or unavailable","หยุดหรือไม่พร้อมใช้").into()};
+        let link=if service::connected(){pick("connected","เชื่อมต่อแล้ว")}else{pick("not connected","ไม่ได้เชื่อมต่อ")};
+        let mut lines=vec![format!("Service: {service}"),format!("{}: {link}",pick("Hotkeys","ตัวรับปุ่มลัด")),String::new()];
         for item in [device::FnMode::describe(),device::pad(false),device::light(false),com::mic(false),privacy::camera_disabled().map(privacy::camera_text)]{
             lines.push(item.unwrap_or_else(|e|e));
         }
-        lines.push(last_result());
-        lines.push("\nFn+Esc   Switch function key mode\nF6   Touchpad       F7   Keyboard light\nF9   Microphone    F10   Camera\nF12   Settings".into());
+        lines.push(format!("\n{}: {}",pick("Last action","ล่าสุด"),last_result()));
+        lines.push(pick("\nFn+Esc   Switch between hotkeys and F1–F12\nF6   Touchpad\nF7   Keyboard light\nF9   Microphone\nF10   Camera\nF12   Settings panel",
+            "\nFn+Esc   สลับปุ่มลัดกับ F1–F12\nF6   ทัชแพด\nF7   ไฟคีย์บอร์ด\nF9   ไมค์\nF10   กล้อง\nF12   แผงตั้งค่า").into());
         unsafe{MessageBoxW(null_mut(),wide(&lines.join("\n")).as_ptr(),wide(concat!("VivoFn ",env!("CARGO_PKG_VERSION"))).as_ptr(),0x40);}
         return;
     }
