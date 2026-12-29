@@ -3,11 +3,13 @@ mod service;
 mod upgrade;
 mod com;
 mod device;
+mod lang;
 mod osd;
 mod panel;
 mod privacy;
 mod state;
 
+use lang::pick;
 use std::{ffi::c_void,io,ptr::null_mut,thread,time::{Duration,Instant}};
 
 type Handle=*mut c_void;
@@ -100,11 +102,15 @@ fn last_result()->String{
 // Show only errors that the user can act on. The rest go to last-action.txt.
 fn failure(action:Action,error:&str)->String{
     let name=match action {
-        Pad=>"ทัชแพด",Light=>"ไฟคีย์บอร์ด",Mic=>"ไมค์",Camera=>"กล้อง",
-        Settings=>"แผงตั้งค่า",FnLock=>"แถวปุ่มบน",
+        Pad=>pick("Touchpad","ทัชแพด"),
+        Light=>pick("Keyboard light","ไฟคีย์บอร์ด"),
+        Mic=>pick("Microphone","ไมค์"),
+        Camera=>pick("Camera","กล้อง"),
+        Settings=>pick("Settings panel","แผงตั้งค่า"),
+        FnLock=>pick("Top row","แถวปุ่มบน"),
     };
-    let clear=[device::HELD_KEYS,privacy::CANCELLED].contains(&error);
-    format!("{name}: {}",if clear {error} else {"เปลี่ยนไม่สำเร็จ"})
+    let clear=[device::held_keys(),privacy::cancelled()].contains(&error);
+    format!("{name}: {}",if clear {error} else {pick("could not change","เปลี่ยนไม่สำเร็จ")})
 }
 fn show_result(a:Action, result:Result<String,String>, agent:bool) {
     let (label,detail)=match &result {
@@ -277,6 +283,7 @@ fn main(){
         if service::dispatch().is_err(){std::process::exit(1);}
         return;
     }
+    lang::load();
     if mode.as_deref()==Some("--agent"){
         if run(false,true).is_err(){std::process::exit(1);}
         return;
@@ -289,14 +296,15 @@ fn main(){
         std::process::exit(if service::connected() && service::running_pid().is_some(){0}else{3});
     }
     if mode.as_deref()==Some("--info"){
-        let service=match service::running_pid(){Some(id)=>format!("ทำงานอยู่ (PID {id})"),None=>"หยุดหรือไม่พร้อมใช้".into()};
-        let link=if service::connected(){"เชื่อมต่อแล้ว"}else{"ไม่ได้เชื่อมต่อ"};
-        let mut lines=vec![format!("Service: {service}"),format!("ตัวรับปุ่มลัด: {link}"),String::new()];
+        let service=match service::running_pid(){Some(id)=>format!("{} (PID {id})",pick("running","ทำงานอยู่")),None=>pick("stopped or unavailable","หยุดหรือไม่พร้อมใช้").into()};
+        let link=if service::connected(){pick("connected","เชื่อมต่อแล้ว")}else{pick("not connected","ไม่ได้เชื่อมต่อ")};
+        let mut lines=vec![format!("Service: {service}"),format!("{}: {link}",pick("Hotkeys","ตัวรับปุ่มลัด")),String::new()];
         for item in [device::FnMode::describe(),device::pad(false),device::light(false),com::mic(false),privacy::camera_disabled().map(privacy::camera_text)]{
             lines.push(item.unwrap_or_else(|e|e));
         }
-        lines.push(format!("\nล่าสุด: {}",last_result()));
-        lines.push("\nFn+Esc   สลับปุ่มลัดกับ F1–F12\nF6   ทัชแพด\nF7   ไฟคีย์บอร์ด\nF9   ไมค์\nF10   กล้อง\nF12   ตั้งค่าพัดลมและแบต".into());
+        lines.push(format!("\n{}: {}",pick("Last action","ล่าสุด"),last_result()));
+        lines.push(pick("\nFn+Esc   Switch between hotkeys and F1–F12\nF6   Touchpad\nF7   Keyboard light\nF9   Microphone\nF10   Camera\nF12   Settings panel",
+            "\nFn+Esc   สลับปุ่มลัดกับ F1–F12\nF6   ทัชแพด\nF7   ไฟคีย์บอร์ด\nF9   ไมค์\nF10   กล้อง\nF12   แผงตั้งค่า").into());
         unsafe{MessageBoxW(null_mut(),wide(&lines.join("\n")).as_ptr(),wide(concat!("VivoFn ",env!("CARGO_PKG_VERSION"))).as_ptr(),0x40);}
         return;
     }

@@ -1,3 +1,4 @@
+use crate::lang::pick;
 use std::{ffi::c_void,ptr::null_mut};
 type P = *mut c_void;
 type Hr = i32;
@@ -66,7 +67,9 @@ impl Drop for Obj {
 pub fn mic(toggle:bool)->ResultOf<String>{
     mic_state(toggle).map(|muted|mic_text(muted).into())
 }
-pub fn mic_text(muted:bool)->&'static str {if muted {"ไมค์: ปิดเสียง"} else {"ไมค์: เปิด"}}
+pub fn mic_text(muted:bool)->&'static str {
+    if muted {pick("Microphone: muted","ไมค์: ปิดเสียง")} else {pick("Microphone: on","ไมค์: เปิด")}
+}
 pub fn mic_state(toggle:bool)->ResultOf<bool>{
     mic_endpoint(|muted|muted!=toggle).map(|(_,muted)|muted)
 }

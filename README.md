@@ -7,7 +7,7 @@ VivoFn brings the special keys on the ASUS Vivobook Pro 15 K6500ZE back to Windo
 1. ปิด VivoFn รุ่นพกพา ถ้าเปิดอยู่ แล้วดาวน์โหลด [VivoFn-Setup-x64.msi](https://github.com/dvgamerr-app/VivoFn/releases/latest/download/VivoFn-Setup-x64.msi)
 2. ตรวจสอบ [SHA-256](https://github.com/dvgamerr-app/VivoFn/releases/latest/download/SHA256SUMS) ดับเบิลคลิกไฟล์ .msi และยืนยันสิทธิ์ผู้ดูแลระบบเฉพาะเมื่อต้องการติดตั้ง แพ็กเกจนี้ยังไม่ได้เซ็นด้วยใบรับรองผู้เผยแพร่
 3. หาก Windows เตือนว่า VivoFn กำลังใช้งานไฟล์อยู่ระหว่างอัปเดต ให้เลือก **Ignore** หรือ **Continue** หากมี ตัวติดตั้งจะหยุด service ก่อนเปลี่ยนไฟล์ และรอให้ตัวรับปุ่มเดิมออก
-4. ในเมนู Start เปิด **VivoFn Status** เพื่อตรวจว่า Service ขึ้น "ทำงานอยู่" และตัวรับปุ่มลัดขึ้น "เชื่อมต่อแล้ว" หากยังไม่เชื่อมต่อให้เปิด **VivoFn** ในเมนู Start หรือออกจากระบบแล้วเข้าใหม่
+4. ในเมนู Start เปิด **VivoFn Status** เพื่อตรวจว่า Service ขึ้น running และ Hotkeys ขึ้น connected หากยังไม่เชื่อมต่อให้เปิด **VivoFn** ในเมนู Start หรือออกจากระบบแล้วเข้าใหม่
 
 ตัวติดตั้งตรวจ BaseBoardProduct รุ่น K6500ZE และติดตั้งลง Program Files ต้องมีไดรเวอร์ ATKACPI เดิม ใช้ Windows 11 รุ่น 24H2 ขึ้นไปสำหรับฟังก์ชันทัชแพด ไม่ต้องลง Rust บนเครื่องที่ใช้งาน
 
@@ -26,8 +26,9 @@ VivoFn brings the special keys on the ASUS Vivobook Pro 15 K6500ZE back to Windo
 
 กดปุ่มในแผงครั้งเดียว ค่าจะเปลี่ยนและถูกจำไว้ทันที ซ่อนแผงได้ด้วย Fn+F12, Esc หรือคลิกที่อื่น ใช้ปุ่มลูกศรแทนเมาส์ได้
 
-- **พัดลม** เงียบ, ปกติ หรือ แรง พร้อมรอบพัดลม CPU และ GPU
-- **ชาร์จแบตไม่เกิน** 60%, 80% หรือ 100% firmware ไม่บอกค่าที่ตั้งอยู่ แผงจึงแสดงค่าที่เลือกใน VivoFn ครั้งล่าสุด และยังไม่เลือกปุ่มใดจนกว่าจะกดครั้งแรก
+- **ภาษา** EN หรือ ไทย ที่มุมล่างขวา ใช้กับแผง ข้อความตอนกดปุ่มลัด และ VivoFn Status ค่าเริ่มต้นเป็นอังกฤษ
+- **พัดลม** (Fan) เงียบ, ปกติ หรือ แรง พร้อมรอบพัดลม CPU และ GPU
+- **ชาร์จแบตไม่เกิน** (Charge limit) 60%, 80% หรือ 100% firmware ไม่บอกค่าที่ตั้งอยู่ แผงจึงแสดงค่าที่เลือกใน VivoFn ครั้งล่าสุด และยังไม่เลือกปุ่มใดจนกว่าจะกดครั้งแรก
 
 ### จำสถานะหลังรีสตาร์ต
 
@@ -40,6 +41,7 @@ keyboard_light = 2          # 0-3
 fn_mode = "hotkeys"         # "hotkeys", "f1-f12"
 fan_mode = "quiet"          # "quiet", "normal", "performance"
 charge_limit = 80           # 60, 80, 100
+language = "en"             # "en", "th"
 ```
 
 แก้ไฟล์ด้วย Notepad ได้ มีผลหลังรีสตาร์ต service สร้างไฟล์นี้และเปิดสิทธิ์เขียนให้ผู้ใช้เฉพาะไฟล์นี้ไฟล์เดียว โฟลเดอร์โปรแกรมยังถูกป้องกันตามปกติ
@@ -57,7 +59,7 @@ F9 มีผลเฉพาะอุปกรณ์ไมค์เริ่ม�
 ## Service and desktop agent
 
 - Windows starts **VivoFn Hotkeys** (service name `VivoFn`) automatically as LocalSystem. It initializes the ATK interface and restores the firmware settings from `config.toml` at boot and after resume, before anyone signs in. Hotkeys work after sign-in. It retries if the driver is still loading.
-- Windows starts the desktop agent at sign-in via the machine Run key. It listens directly for `AsusAtkWmiEvent` with an ATKACPI fallback. The active console session handles the hotkeys, touchpad, LEDs and on-screen feedback. **เชื่อมต่อแล้ว** (connected) in VivoFn Status indicates an open firmware subscription. VivoFn Status shows the most recent action or listener error from `%LOCALAPPDATA%\VivoFn\last-action.txt`. This file is overwritten on startup and after each action.
+- Windows starts the desktop agent at sign-in via the machine Run key. It listens directly for `AsusAtkWmiEvent` with an ATKACPI fallback. The active console session handles the hotkeys, touchpad, LEDs and on-screen feedback. **Connected** in VivoFn Status indicates an open firmware subscription. VivoFn Status shows the most recent action or listener error from `%LOCALAPPDATA%\VivoFn\last-action.txt`. This file is overwritten on startup and after each action.
 - Updates stop the service through ServiceControl before removing the old MSI. The agent monitors the service and exits when it stops. After verifying that the service stopped, the installer waits up to two seconds for each remaining desktop listener, then ends only a stuck instance at the installed Program Files path. This covers the disconnected 0.6.1 agent. Portable copies are left alone.
 - Windows Installer writes diagnostic logs to `%TEMP%\MSI*.LOG`. After a manual service restart, relaunch VivoFn from Start.
 - Uninstall **VivoFn** through Settings → Apps → Installed apps. Windows Installer removes the service, Run entry, shortcuts and program file. Previous portable builds and your last device settings are retained.

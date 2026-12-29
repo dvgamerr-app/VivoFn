@@ -1,5 +1,6 @@
 use std::{fs::OpenOptions, io, os::windows::io::AsRawHandle, ptr::null_mut};
 use std::ffi::c_void;
+use crate::lang::pick;
 
 type Handle = *mut c_void;
 #[link(name="kernel32")]
@@ -57,7 +58,8 @@ pub fn light(toggle:bool) -> Result<String,String> {
     Ok(light_text(level))
 }
 pub fn light_text(level:u32)->String{
-    if level==0 {"ไฟคีย์บอร์ด: ปิด".into()} else {format!("ไฟคีย์บอร์ด: ระดับ {level}/3")}
+    if level==0 {pick("Keyboard light: off","ไฟคีย์บอร์ด: ปิด").into()}
+    else {format!("{} {level}/3",pick("Keyboard light: level","ไฟคีย์บอร์ด: ระดับ"))}
 }
 fn write_light(dev:&Atk,next:u32)->Result<(),String>{
     let result=dev.io(0x22240c,&[0x53564544,8,0x50021,0x80|next],64)?;
@@ -91,10 +93,13 @@ fn decode_rpm(value:u32)->Result<u32,String>{
 pub fn fan_mode()->Result<u32,String>{
     decode_fan_mode(Atk::open()?.io(0x22240c,&[0x53545344,8,FAN_MODE,0],64)?)
 }
-pub fn fan_rpm()->Result<(u32,u32),String>{
-    let dev=Atk::open()?;
-    let read=|id|decode_rpm(dev.io(0x22240c,&[0x53545344,8,id,0],64)?);
-    Ok((read(FAN_CPU)?,read(FAN_GPU)?))
+// CPU and GPU. The firmware reports 0, without the presence bit, for the GPU
+// fan at times. That must not hide the CPU fan.
+pub fn fan_rpm()->[Option<u32>;2]{
+    let Ok(dev)=Atk::open() else {return [None;2];};
+    [FAN_CPU,FAN_GPU].map(|id|{
+        dev.io(0x22240c,&[0x53545344,8,id,0],64).and_then(decode_rpm).ok()
+    })
 }
 pub fn set_fan_mode(mode:u32)->Result<(),String>{
     if mode>2 {return Err(format!("Invalid fan mode {mode}"));}
@@ -175,13 +180,15 @@ fn read_pad()->Result<(bool,bool),String>{
     Ok((enabled,suppressed))
 }
 
-pub const HELD_KEYS:&str="ปล่อยปุ่ม Ctrl, Alt, Shift และ Win แล้วลองใหม่";
+pub fn held_keys()->&'static str{
+    pick("release Ctrl, Alt, Shift and Win, then try again","ปล่อยปุ่ม Ctrl, Alt, Shift และ Win แล้วลองใหม่")
+}
 fn wait_modifiers()->Result<(),String>{
     // The fallback Ctrl+Alt+T must be released before Windows sees Ctrl+Win+F24.
     let start=std::time::Instant::now();
     while [0x10,0x11,0x12,0x5b,0x5c,0x87].iter().any(|&vk|unsafe{GetAsyncKeyState(vk)<0}){
         if start.elapsed()>=std::time::Duration::from_secs(2){
-            return Err(HELD_KEYS.into());
+            return Err(held_keys().into());
         }
         std::thread::sleep(std::time::Duration::from_millis(15));
     }
@@ -225,9 +232,9 @@ pub fn pad(toggle:bool)->Result<String,String> {
 }
 pub fn pad_text(state:(bool,bool))->&'static str{
     match state {
-        (false,_)=>"ทัชแพด: ปิด",
-        (true,true)=>"ทัชแพด: เปิด (พักไว้ขณะต่อเมาส์)",
-        (true,false)=>"ทัชแพด: เปิด"
+        (false,_)=>pick("Touchpad: off","ทัชแพด: ปิด"),
+        (true,true)=>pick("Touchpad: on (paused while a mouse is connected)","ทัชแพด: เปิด (พักไว้ขณะต่อเมาส์)"),
+        (true,false)=>pick("Touchpad: on","ทัชแพด: เปิด"),
     }
 }
 
@@ -399,8 +406,8 @@ pub enum Layer {Hotkeys,Function}
 impl Layer {
     pub fn label(self)->&'static str {
         match self {
-            Self::Hotkeys=>"แถวปุ่มบน: ปุ่มลัด",
-            Self::Function=>"แถวปุ่มบน: F1–F12"
+            Self::Hotkeys=>pick("Top row: hotkeys","แถวปุ่มบน: ปุ่มลัด"),
+            Self::Function=>pick("Top row: F1–F12","แถวปุ่มบน: F1–F12"),
         }
     }
     fn opposite(self)->Self {
@@ -473,7 +480,7 @@ impl FnMode {
         let hint=Self::hint(&Atk::open()?)?;
         Ok(match session_mode(hint) {
             Some(m)=>m.label().into(),
-            None=>format!("{} (ค่าจากเครื่อง)",hint.label()),
+            None=>format!("{} {}",hint.label(),pick("(from the laptop)","(ค่าจากเครื่อง)")),
         })
     }
 

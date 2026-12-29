@@ -96,19 +96,25 @@ mod tests {
     #[test]
     #[ignore="Writes preview images beside the test executable"]
     fn preview(){
+        for thai in [false,true] {
+            crate::lang::set(thai);
+            preview_language(if thai {"th"} else {"en"});
+        }
+    }
+    fn preview_language(name:&str){
         use crate::{device,privacy,com,failure,Action};
         let messages=[
             Ok(device::Layer::Hotkeys.label().into()),Ok(device::Layer::Function.label().into()),
             Ok(device::pad_text((false,false)).into()),Ok(device::pad_text((true,true)).into()),
             Ok(device::light_text(0)),Ok(device::light_text(2)),
             Ok(com::mic_text(true).into()),Ok(privacy::camera_text(false)),
-            Err(failure(Action::Camera,privacy::CANCELLED)),Err(failure(Action::Pad,device::HELD_KEYS)),
+            Err(failure(Action::Camera,privacy::cancelled())),Err(failure(Action::Pad,device::held_keys())),
             Err(failure(Action::Light,"ATKACPI: Access is denied")),
         ];
         for (i,message) in messages.iter().enumerate() {
             let (text,failed)=match message {Ok(t)=>(t,false),Err(t)=>(t,true)};
             let (w,h)=(panel::text_width(text,144)+2*PAD*3/2,HEIGHT*3/2);
-            unsafe{panel::save_message(&format!("osd-{i:02}.bmp"),w,h,144,text,failed);}
+            unsafe{panel::save_message(&format!("osd-{name}-{i:02}.bmp"),w,h,144,text,failed);}
         }
     }
 }

@@ -5,12 +5,13 @@ use crate::{com,device::{self,Layer},Handle};
 use std::{io::{self,Read,Write},os::windows::ffi::OsStrExt,path::{Path,PathBuf},ptr::null_mut,sync::atomic::{AtomicBool,Ordering},time::{Duration,Instant}};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Key {Mic,Pad,Light,Fn,Fan,Battery}
+pub enum Key {Mic,Pad,Light,Fn,Fan,Battery,Language}
 impl Key {
     fn name(self)->&'static str {
         match self {
             Self::Mic=>"mic_muted",Self::Pad=>"touchpad",Self::Light=>"keyboard_light",
             Self::Fn=>"fn_mode",Self::Fan=>"fan_mode",Self::Battery=>"charge_limit",
+            Self::Language=>"language",
         }
     }
     // How each value appears in the file, indexed by value. Empty: a number.
@@ -19,6 +20,7 @@ impl Key {
             Self::Mic|Self::Pad=>&["false","true"],
             Self::Fn=>&["\"hotkeys\"","\"f1-f12\""],
             Self::Fan=>&["\"normal\"","\"quiet\"","\"performance\""],
+            Self::Language=>&["\"en\"","\"th\""],
             Self::Light|Self::Battery=>&[],
         }
     }
@@ -172,7 +174,7 @@ impl Memory {
         }
         self.pending.retain_mut(|p|{
             let ready=match p.key {
-                Key::Mic=>true,
+                Key::Mic|Key::Language=>true,
                 Key::Pad=>device::shell_ready(),
                 Key::Light|Key::Fn|Key::Fan|Key::Battery=>FIRMWARE_READY.load(Ordering::Acquire),
             };
@@ -231,7 +233,7 @@ pub fn restore_firmware()->Result<(),String>{
             Key::Fn=>device::set_layer(layer(value)),
             Key::Fan=>device::set_fan_mode(value),
             Key::Battery=>device::set_battery_limit(value),
-            Key::Mic|Key::Pad=>Ok(()),
+            Key::Mic|Key::Pad|Key::Language=>Ok(()),
         };
         if let Err(e)=result {errors.push(format!("{key:?}: {e}"));}
     }
@@ -246,6 +248,7 @@ fn apply(key:Key,value:u32,modes:&mut device::FnMode)->Result<(),String>{
         Key::Light=>device::set_light(value),
         Key::Fan=>device::set_fan_mode(value),
         Key::Battery=>device::set_battery_limit(value),
+        Key::Language=>Ok(()),
         Key::Fn=>modes.select(Some(layer(value))).map(drop),
     }
 }
@@ -256,7 +259,7 @@ pub fn remember(key:Key){
         Key::Mic=>com::mic_state(false).map(u32::from),
         Key::Pad=>device::pad_enabled().map(u32::from),
         Key::Light=>device::light_level(),
-        Key::Fn|Key::Fan|Key::Battery=>return,
+        Key::Fn|Key::Fan|Key::Battery|Key::Language=>return,
     };
     match value {
         Ok(value)=>save(key,value),
@@ -294,6 +297,8 @@ mod tests {
         for text in ["charge_limit=0","charge_limit=1","charge_limit=81"] {
             assert_eq!(find(text,Key::Battery),None);
         }
+        assert_eq!(find("language = \"th\"",Key::Language),Some(1));
+        assert_eq!(find("language = \"fr\"",Key::Language),None);
         assert_eq!(find("\u{feff}charge_limit = 80\r\n",Key::Battery),Some(80));
     }
     #[test]

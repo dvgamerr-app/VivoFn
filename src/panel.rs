@@ -1,6 +1,6 @@
 // The settings panel: Fn+F12 shows or hides it. Two rows of three buttons,
 // each applied and saved with one click. Keys with their own hotkey stay out.
-use crate::{device,state::{self,Key},wide,Handle};
+use crate::{device,lang::{self,pick},state::{self,Key},wide,Handle};
 use std::{cell::{Cell,RefCell},io,ptr::{null,null_mut}};
 
 #[repr(C)]
@@ -75,19 +75,32 @@ extern "system" {
 
 // Device-independent pixels, scaled by the monitor's DPI.
 const WIDTH:i32=380;
-const HEIGHT:i32=236;
+const HEIGHT:i32=246;
 const PAD:i32=20;
 const BAR:i32=44;
-const ROWS:[(i32,&str,[(u32,&str);3]);2]=[
-    (16,"พัดลม",[(1,"เงียบ"),(0,"ปกติ"),(2,"แรง")]),
-    (112,"ชาร์จแบตไม่เกิน",[(60,"60%"),(80,"80%"),(100,"100%")]),
+type Text=(&'static str,&'static str); // English, Thai
+const ROWS:[(i32,Text,[(u32,Text);3]);2]=[
+    (16,("Fan","พัดลม"),[(1,("Quiet","เงียบ")),(0,("Normal","ปกติ")),(2,("Boost","แรง"))]),
+    (112,("Charge limit","ชาร์จแบตไม่เกิน"),[(60,("60%","60%")),(80,("80%","80%")),(100,("100%","100%"))]),
 ];
 const FAN:usize=0;
 const BATTERY:usize=1;
+// A small switch in the bottom right corner. Always shown in both languages.
+const LANGUAGE:usize=2;
+const LANGUAGES:[&str;2]=["EN","ไทย"];
+const FOOT:Rect=Rect{l:WIDTH-PAD-104,t:200,r:WIDTH-PAD,b:230};
+
+fn options(row:usize)->usize {if row==LANGUAGE {2} else {3}}
+fn bar(row:usize)->Rect{
+    if row==LANGUAGE {return FOOT;}
+    let top=ROWS[row].0+30;
+    Rect{l:PAD,t:top,r:WIDTH-PAD,b:top+BAR}
+}
 
 const BACK:u32=0x202020;
 const TRACK:u32=0x2e2e2e;
 const HOVER:u32=0x3d3d3d;
+const CHOSEN:u32=0x565656;
 const ACCENT:u32=0x4cc2ff;
 const TEXT:u32=0xffffff;
 const MUTED:u32=0xb4b4b4;
@@ -99,7 +112,7 @@ struct View {
     chosen:[Cell<Option<u32>>;2], // None: firmware does not say, or no choice yet
     hover:Cell<Option<(usize,usize)>>,
     row:Cell<usize>, keyboard:Cell<bool>,
-    rpm:Cell<Option<(u32,u32)>>,
+    rpm:Cell<[Option<u32>;2]>,
     error:RefCell<Option<String>>,
 }
 thread_local! {static VIEW:View=View::default();}
@@ -188,40 +201,51 @@ fn hide(v:&View){
 }
 
 fn refresh(v:&View){
-    v.rpm.set(device::fan_rpm().ok());
+    v.rpm.set(device::fan_rpm());
     match device::fan_mode() {
         Ok(mode)=>v.chosen[FAN].set(Some(mode)),
-        Err(e)=>{v.chosen[FAN].set(None);*v.error.borrow_mut()=Some(format!("อ่านพัดลมไม่ได้: {e}"));}
+        Err(e)=>{v.chosen[FAN].set(None);*v.error.borrow_mut()=Some(format!("{}: {e}",pick("Fan unavailable","อ่านพัดลมไม่ได้")));}
     }
 }
 
 fn choose(v:&View,row:usize,option:usize){
+    if row==LANGUAGE {
+        lang::set(option==1);
+        *v.error.borrow_mut()=state::try_save(Key::Language,option as u32).err().map(not_saved);
+        return;
+    }
     let value=ROWS[row].2[option].0;
     let (key,result)=if row==FAN {(Key::Fan,device::set_fan_mode(value))}
         else {(Key::Battery,device::set_battery_limit(value))};
     *v.error.borrow_mut()=match result {
         Ok(())=>{
             v.chosen[row].set(Some(value));
-            state::try_save(key,value).err().map(|e|format!("ปรับแล้ว แต่จำค่าไม่ได้: {e}"))
+            state::try_save(key,value).err().map(not_saved)
         }
-        Err(e)=>{println!("{key:?}: {e}");Some(format!("ปรับไม่ได้: {e}"))}
+        Err(e)=>{println!("{key:?}: {e}");Some(format!("{}: {e}",pick("Could not change","ปรับไม่ได้")))}
     };
 }
 
+fn not_saved(e:io::Error)->String{
+    format!("{}: {e}",pick("Applied but not saved","ปรับแล้ว แต่จำค่าไม่ได้"))
+}
+
 fn selected(v:&View,row:usize)->Option<usize>{
+    if row==LANGUAGE {return Some(lang::thai() as usize);}
     let value=v.chosen[row].get()?;
     ROWS[row].2.iter().position(|(option,_)|*option==value)
 }
-fn step(current:Option<usize>,right:bool)->usize{
-    match current {None=>1,Some(i)=>if right {(i+1).min(2)} else {i.saturating_sub(1)}}
+fn step(current:Option<usize>,right:bool,count:usize)->usize{
+    match current {None=>1,Some(i)=>if right {(i+1).min(count-1)} else {i.saturating_sub(1)}}
 }
 
 // Position in device-independent pixels -> (row, option).
 fn hit(x:i32,y:i32)->Option<(usize,usize)>{
-    let row=ROWS.iter().position(|(top,..)|(top+30..top+30+BAR).contains(&y))?;
-    let inside=x-PAD;
-    let width=WIDTH-2*PAD;
-    (0..width).contains(&inside).then(||(row,(inside*3/width) as usize))
+    (0..=LANGUAGE).find_map(|row|{
+        let b=bar(row);
+        ((b.l..b.r).contains(&x) && (b.t..b.b).contains(&y))
+            .then(||(row,((x-b.l)*options(row) as i32/(b.r-b.l)) as usize))
+    })
 }
 
 unsafe extern "system" fn window_proc(hwnd:Handle,msg:u32,w:usize,l:isize)->isize{
@@ -253,13 +277,13 @@ unsafe extern "system" fn window_proc(hwnd:Handle,msg:u32,w:usize,l:isize)->isiz
             0x100=>{
                 match w {
                     0x1b=>{hide(v);return 0;}
-                    0x26=>v.row.set(FAN),
-                    0x28=>v.row.set(BATTERY),
-                    0x09=>v.row.set(1-v.row.get()),
+                    0x26=>v.row.set(v.row.get().saturating_sub(1)),
+                    0x28=>v.row.set((v.row.get()+1).min(LANGUAGE)),
+                    0x09=>v.row.set((v.row.get()+1)%(LANGUAGE+1)),
                     0x25|0x27=>{
                         let row=v.row.get();
                         let now=selected(v,row);
-                        let next=step(now,w==0x27);
+                        let next=step(now,w==0x27,options(row));
                         if now!=Some(next) {choose(v,row,next);}
                     }
                     _=>return 0,
@@ -302,16 +326,20 @@ fn fill(pixels:&mut [u32],stride:i32,r:Rect,radius:f32,color:u32){
 fn thousands(n:u32)->String{
     if n<1000 {n.to_string()} else {format!("{},{:03}",n/1000,n%1000)}
 }
+fn speeds(rpm:[Option<u32>;2])->String{
+    let [cpu,gpu]=rpm.map(|n|n.map_or("–".into(),thousands));
+    format!("CPU {cpu}  ·  GPU {gpu} RPM")
+}
 fn battery_percent()->Option<u8>{
     let mut power=Power::default();
     (unsafe{GetSystemPowerStatus(&mut power)}!=0 && power.percent<=100).then_some(power.percent)
 }
 fn hint(battery:Option<u32>)->&'static str{
     match battery {
-        Some(60)=>"ถนอมแบตที่สุด เหมาะกับเสียบสายตลอด",
-        Some(80)=>"สมดุล เหมาะกับเสียบสายบ่อย",
-        Some(_)=>"ชาร์จเต็ม เหมาะกับใช้นอกบ้าน",
-        None=>"ยังไม่ได้เลือก ถ้าเสียบสายบ่อยแนะนำ 80%",
+        Some(60)=>pick("Best if always plugged in","ถนอมแบตที่สุด เหมาะกับเสียบสายตลอด"),
+        Some(80)=>pick("Good if often plugged in","สมดุล เหมาะกับเสียบสายบ่อย"),
+        Some(_)=>pick("Full charge for use on the go","ชาร์จเต็ม เหมาะกับใช้นอกบ้าน"),
+        None=>pick("Not set. Try 80%","ยังไม่ได้เลือก แนะนำ 80%"),
     }
 }
 
@@ -378,10 +406,9 @@ unsafe fn render(screen:Handle,w:i32,h:i32,draw:impl FnOnce(&mut [u32],i32,Handl
 }
 
 fn button(row:usize,option:usize,inset:i32)->Rect{
-    let top=ROWS[row].0+30;
-    let width=WIDTH-2*PAD;
-    let edge=|i:i32|PAD+width*i/3;
-    Rect{l:edge(option as i32)+inset,t:top+inset,r:edge(option as i32+1)-inset,b:top+BAR-inset}
+    let b=bar(row);
+    let edge=|i:usize|b.l+(b.r-b.l)*i as i32/options(row) as i32;
+    Rect{l:edge(option)+inset,t:b.t+inset,r:edge(option+1)-inset,b:b.b-inset}
 }
 fn scale(r:Rect,dpi:u32)->Rect{
     let px=|n:i32|n*dpi as i32/96;
@@ -391,12 +418,16 @@ fn scale(r:Rect,dpi:u32)->Rect{
 fn draw_shapes(v:&View,pixels:&mut [u32],stride:i32,dpi:u32){
     let radius=|n:f32|n*dpi as f32/96.0;
     pixels.fill(BACK);
-    for (row,(top,..)) in ROWS.iter().enumerate() {
-        let bar=Rect{l:PAD,t:top+30,r:WIDTH-PAD,b:top+30+BAR};
-        fill(pixels,stride,scale(bar,dpi),radius(10.0),TRACK);
+    for row in 0..=LANGUAGE {
+        fill(pixels,stride,scale(bar(row),dpi),radius(10.0),TRACK);
         let active=selected(v,row);
-        for option in 0..3 {
+        for option in 0..options(row) {
             if active==Some(option) {
+                if row==LANGUAGE && !(v.keyboard.get() && v.row.get()==row) {
+                    // Quieter than the two main settings.
+                    fill(pixels,stride,scale(button(row,option,3),dpi),radius(7.0),CHOSEN);
+                    continue;
+                }
                 if v.keyboard.get() && v.row.get()==row {
                     fill(pixels,stride,scale(button(row,option,0),dpi),radius(10.0),TEXT);
                     fill(pixels,stride,scale(button(row,option,2),dpi),radius(8.0),BACK);
@@ -422,18 +453,23 @@ unsafe fn draw_text(v:&View,dc:Handle,dpi:u32){
     };
     for (row,(top,title,options)) in ROWS.iter().enumerate() {
         let line=Rect{l:PAD,t:*top,r:WIDTH-PAD,b:top+26};
-        write(title,line,0,bold,TEXT);
+        write(pick(title.0,title.1),line,0,bold,TEXT);
         let detail=if row==FAN {
-            v.rpm.get().map(|(cpu,gpu)|format!("CPU {}  ·  GPU {} RPM",thousands(cpu),thousands(gpu)))
-        } else {battery_percent().map(|n|format!("ตอนนี้ {n}%"))};
+            Some(speeds(v.rpm.get()))
+        } else {battery_percent().map(|n|format!("{} {n}%",pick("Now","ตอนนี้")))};
         write(&detail.unwrap_or_default(),line,2,normal,MUTED);
         let active=selected(v,row);
         for (i,(_,label)) in options.iter().enumerate() {
             let on=active==Some(i);
-            write(label,button(row,i,0),1,if on {bold} else {normal},if on {0} else {TEXT});
+            write(pick(label.0,label.1),button(row,i,0),1,if on {bold} else {normal},if on {0} else {TEXT});
         }
     }
-    let line=Rect{l:PAD,t:194,r:WIDTH-PAD,b:222};
+    for (i,label) in LANGUAGES.iter().enumerate() {
+        let on=selected(v,LANGUAGE)==Some(i);
+        let focused=on && v.keyboard.get() && v.row.get()==LANGUAGE;
+        write(label,button(LANGUAGE,i,0),1,normal,if focused {0} else if on {TEXT} else {MUTED});
+    }
+    let line=Rect{l:PAD,t:FOOT.t,r:FOOT.l-10,b:FOOT.b};
     match &*v.error.borrow() {
         Some(e)=>write(e,line,0,normal,WARN),
         None=>write(hint(v.chosen[BATTERY].get()),line,0,normal,MUTED),
@@ -469,8 +505,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<Power>(),12);
     }
     #[test] fn clicks_match_the_drawn_buttons(){
-        for row in 0..2 {
-            for option in 0..3 {
+        for row in 0..=LANGUAGE {
+            for option in 0..options(row) {
                 let b=button(row,option,1);
                 for (x,y) in [(b.l,b.t),(b.r-1,b.b-1),((b.l+b.r)/2,(b.t+b.b)/2)] {
                     assert_eq!(hit(x,y),Some((row,option)));
@@ -486,11 +522,12 @@ mod tests {
         for (value,_) in ROWS[BATTERY].2 {assert!(Key::Battery.valid(value));}
     }
     #[test] fn arrows_stop_at_the_ends(){
-        assert_eq!(step(None,true),1);
-        assert_eq!(step(None,false),1);
-        assert_eq!(step(Some(0),false),0);
-        assert_eq!(step(Some(1),true),2);
-        assert_eq!(step(Some(2),true),2);
+        assert_eq!(step(None,true,3),1);
+        assert_eq!(step(None,false,3),1);
+        assert_eq!(step(Some(0),false,3),0);
+        assert_eq!(step(Some(1),true,3),2);
+        assert_eq!(step(Some(2),true,3),2);
+        assert_eq!(step(Some(1),true,2),1);
     }
     #[test]
     #[ignore="Changes the real fan mode and leaves the charge limit at 100%"]
@@ -520,11 +557,20 @@ mod tests {
             refresh(v);
             shot("2-clicked.bmp");
             v.hover.set(None);
-            for code in [0x28,0x25,0x26,0x25] {key(code);} // down, left, up, left
+            for code in [0x25,0x26,0x25] {key(code);} // left, up, left
             let keyed=(device::fan_mode(),state::load(Key::Fan),state::load(Key::Battery));
             shot("3-keys.bmp");
             *v.error.borrow_mut()=Some("ATKACPI: Access is denied".into());
             shot("4-error.bmp");
+            *v.error.borrow_mut()=None;
+            assert!(!lang::thai());
+            click(335,215);
+            assert_eq!((lang::thai(),state::load(Key::Language)),(true,Some(1)));
+            shot("5-thai.bmp");
+            for code in [0x28,0x28,0x28] {key(code);} // down to the language switch
+            shot("6-language-keys.bmp");
+            key(0x25);
+            assert_eq!((lang::thai(),state::load(Key::Language)),(false,Some(0)));
             let restored=(device::set_fan_mode(original),device::set_battery_limit(100));
             assert_eq!(clicked,(Ok(2),Some(2),Some(80)));
             assert_eq!(keyed,(Ok(0),Some(0),Some(60)));
@@ -536,5 +582,6 @@ mod tests {
         assert_eq!(mix(0x202020,0x4cc2ff,0.0),0x202020);
         assert_eq!(thousands(4600),"4,600");
         assert_eq!(thousands(0),"0");
+        assert_eq!(speeds([Some(4600),None]),"CPU 4,600  ·  GPU – RPM");
     }
 }
