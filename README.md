@@ -31,7 +31,7 @@ VivoFn brings the special keys on the ASUS Vivobook Pro 15 K6500ZE back to Windo
 
 ### จำสถานะหลังรีสตาร์ต
 
-VivoFn บันทึกค่าล่าสุดไว้ใน `config.toml` ข้าง `VivoFn.exe` (ปกติคือ `C:\Program Files\VivoFn\config.toml`) และคืนค่าให้หลังลงชื่อเข้าใช้ Windows ทุกผู้ใช้ในเครื่องใช้ค่าชุดเดียวกัน
+VivoFn บันทึกค่าล่าสุดไว้ใน `config.toml` ข้าง `VivoFn.exe` (ปกติคือ `C:\Program Files\VivoFn\config.toml`) service คืนค่าไฟคีย์บอร์ด โหมด Fn พัดลม และลิมิตแบตตั้งแต่เปิดเครื่องโดยไม่ต้องลงชื่อเข้าใช้ ส่วนไมค์กับทัชแพดคืนค่าหลังลงชื่อเข้าใช้ ทุกผู้ใช้ในเครื่องใช้ค่าชุดเดียวกัน
 
 ```toml
 mic_muted = false
@@ -42,12 +42,12 @@ fan_mode = "quiet"          # "quiet", "normal", "performance"
 charge_limit = 80           # 60, 80, 100
 ```
 
-แก้ไฟล์ด้วย Notepad ได้ มีผลหลังลงชื่อเข้าใช้ครั้งถัดไป service สร้างไฟล์นี้และเปิดสิทธิ์เขียนให้ผู้ใช้เฉพาะไฟล์นี้ไฟล์เดียว โฟลเดอร์โปรแกรมยังถูกป้องกันตามปกติ
+แก้ไฟล์ด้วย Notepad ได้ มีผลหลังรีสตาร์ต service สร้างไฟล์นี้และเปิดสิทธิ์เขียนให้ผู้ใช้เฉพาะไฟล์นี้ไฟล์เดียว โฟลเดอร์โปรแกรมยังถูกป้องกันตามปกติ
 
 - **ไมค์ (F9)** ถ้าปิดเสียงไว้จะปิดเสียงไมค์เริ่มต้นให้อีกครั้ง โปรแกรมจะไม่เปิดเสียงไมค์ให้เองตอนเริ่ม
 - **ทัชแพด (F6)** คืนค่าเปิดหรือปิด รวมถึงค่าที่เปลี่ยนใน Windows Settings ขณะ VivoFn ทำงาน
 - **ไฟคีย์บอร์ด (F7)** และ **โหมด Fn (Fn+Esc)** คืนค่าที่เลือกด้วยปุ่มครั้งล่าสุด
-- **พัดลมและลิมิตแบต (F12)** คืนค่าหลังลงชื่อเข้าใช้และหลังเครื่องตื่นจากสลีป ระหว่างบูตก่อนลงชื่อเข้าใช้ แบตอาจชาร์จเกินลิมิตชั่วคราว
+- **พัดลมและลิมิตแบต (F12)** คืนค่าตอนเปิดเครื่องและหลังเครื่องตื่นจากสลีป ก่อน service เริ่มทำงาน แบตอาจชาร์จเกินลิมิตชั่วคราว
 - **กล้อง (F10)** Windows จำสถานะปิดอุปกรณ์ไว้เอง VivoFn จึงไม่สั่งซ้ำและไม่ขึ้น UAC ตอนเริ่ม
 
 หากต้องการล้างค่าที่จำไว้ ให้ลบเนื้อหาใน `config.toml` แล้วบันทึก ไฟล์นี้คงอยู่หลังอัปเดตหรือถอนโปรแกรม
@@ -56,7 +56,7 @@ F9 มีผลเฉพาะอุปกรณ์ไมค์เริ่ม�
 
 ## Service and desktop agent
 
-- Windows starts **VivoFn Hotkeys** (service name `VivoFn`) automatically as LocalSystem. It initializes the ATK interface at boot and after resume. It retries if the driver is still loading.
+- Windows starts **VivoFn Hotkeys** (service name `VivoFn`) automatically as LocalSystem. It initializes the ATK interface and restores the firmware settings from `config.toml` at boot and after resume, before anyone signs in. Hotkeys work after sign-in. It retries if the driver is still loading.
 - Windows starts the desktop agent at sign-in via the machine Run key. It listens directly for `AsusAtkWmiEvent` with an ATKACPI fallback. The active console session handles the hotkeys, touchpad, LEDs and on-screen feedback. **Connected** indicates an open firmware subscription. VivoFn Status shows the most recent action or listener error from `%LOCALAPPDATA%\VivoFn\last-action.txt`. This file is overwritten on startup and after each action.
 - Updates stop the service through ServiceControl before removing the old MSI. The agent monitors the service and exits when it stops. After verifying that the service stopped, the installer waits up to two seconds for each remaining desktop listener, then ends only a stuck instance at the installed Program Files path. This covers the disconnected 0.6.1 agent. Portable copies are left alone.
 - Windows Installer writes diagnostic logs to `%TEMP%\MSI*.LOG`. After a manual service restart, relaunch VivoFn from Start.
@@ -74,11 +74,11 @@ The ignored tests change real hardware: the keyboard light, touchpad or fan mode
 
 ## Publish a release
 
-Update the version in `Cargo.toml`, refresh `Cargo.lock` with `cargo check --offline`, and commit both files. Use a stable numeric version such as `0.7.0`. The release workflow checks that the tag matches the crate version. The MSI ProductCode is derived from that version and the UpgradeCode stays fixed.
+Update the version in `Cargo.toml`, refresh `Cargo.lock` with `cargo check --offline`, and commit both files. Use a stable numeric version such as `0.7.1`. The release workflow checks that the tag matches the crate version. The MSI ProductCode is derived from that version and the UpgradeCode stays fixed.
 
 ```powershell
-git tag -a v0.7.0 -m "VivoFn 0.7.0"
-git push --atomic origin main refs/tags/v0.7.0
+git tag -a v0.7.1 -m "VivoFn 0.7.1"
+git push --atomic origin main refs/tags/v0.7.1
 ```
 
 [GitHub Actions](https://github.com/dvgamerr-app/VivoFn/actions/workflows/release.yml) builds the Windows x64 MSI and checks its contents. [git-cliff](https://git-cliff.org/) uses `cliff.toml` and the complete Git history to generate notes for this tag and a [full changelog](https://github.com/dvgamerr-app/VivoFn/releases/latest/download/CHANGELOG.md). Each [GitHub Release](https://github.com/dvgamerr-app/VivoFn/releases) includes the installer, `SHA256SUMS` and `CHANGELOG.md`. Use descriptive commit subjects because each one appears in the release notes.

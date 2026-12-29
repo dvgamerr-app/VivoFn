@@ -2,7 +2,7 @@
 // The camera is not stored: Windows itself keeps a device disabled across
 // restarts, and changing it here would raise a UAC prompt at every sign-in.
 use crate::{com,device::{self,Layer},Handle};
-use std::{io::{self,Write},os::windows::ffi::OsStrExt,path::{Path,PathBuf},ptr::null_mut,sync::atomic::{AtomicBool,Ordering},time::{Duration,Instant}};
+use std::{io::{self,Read,Write},os::windows::ffi::OsStrExt,path::{Path,PathBuf},ptr::null_mut,sync::atomic::{AtomicBool,Ordering},time::{Duration,Instant}};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Key {Mic,Pad,Light,Fn,Fan,Battery}
@@ -63,7 +63,7 @@ fn replace(text:&str,key:Key,value:u32)->String{
 
 fn path()->Option<PathBuf>{Some(std::env::current_exe().ok()?.with_file_name("config.toml"))}
 
-const HEADER:&str="# VivoFn settings. Manual edits apply at the next sign-in.\n";
+const HEADER:&str="# VivoFn settings. Manual edits apply after a restart.\n";
 
 #[repr(C)]
 struct Security {size:u32,descriptor:Handle,inherit:i32}
@@ -114,7 +114,12 @@ fn store(path:&Path,text:&str)->io::Result<()>{
     file.set_len(text.len() as u64)?;
     file.sync_all()
 }
-pub fn load(key:Key)->Option<u32>{find(&std::fs::read_to_string(path()?).ok()?,key)}
+pub fn load(key:Key)->Option<u32>{
+    // The service reads this file too, and any signed-in user can write it.
+    let mut text=String::new();
+    std::fs::File::open(path()?).ok()?.take(64*1024).read_to_string(&mut text).ok()?;
+    find(&text,key)
+}
 
 // Always start from the file: --hotkeys-first may write it from another process.
 pub fn try_save(key:Key,value:u32)->io::Result<()>{
@@ -213,6 +218,26 @@ impl Memory {
     }
 }
 
+fn layer(value:u32)->Layer {if value==0 {Layer::Hotkeys} else {Layer::Function}}
+
+// The service calls this at boot and after resume, before anyone signs in.
+// The desktop agent restores the mic and touchpad, which need a user session.
+pub fn restore_firmware()->Result<(),String>{
+    let mut errors=Vec::new();
+    for key in [Key::Light,Key::Fn,Key::Fan,Key::Battery] {
+        let Some(value)=load(key) else {continue;};
+        let result=match key {
+            Key::Light=>device::set_light(value),
+            Key::Fn=>device::set_layer(layer(value)),
+            Key::Fan=>device::set_fan_mode(value),
+            Key::Battery=>device::set_battery_limit(value),
+            Key::Mic|Key::Pad=>Ok(()),
+        };
+        if let Err(e)=result {errors.push(format!("{key:?}: {e}"));}
+    }
+    if errors.is_empty() {Ok(())} else {Err(errors.join(" | "))}
+}
+
 fn apply(key:Key,value:u32,modes:&mut device::FnMode)->Result<(),String>{
     match key {
         // Never open a mic unasked. Windows keeps an unmuted mic unmuted.
@@ -221,7 +246,7 @@ fn apply(key:Key,value:u32,modes:&mut device::FnMode)->Result<(),String>{
         Key::Light=>device::set_light(value),
         Key::Fan=>device::set_fan_mode(value),
         Key::Battery=>device::set_battery_limit(value),
-        Key::Fn=>modes.select(Some(if value==0 {Layer::Hotkeys} else {Layer::Function})).map(drop),
+        Key::Fn=>modes.select(Some(layer(value))).map(drop),
     }
 }
 
@@ -270,6 +295,23 @@ mod tests {
             assert_eq!(find(text,Key::Battery),None);
         }
         assert_eq!(find("\u{feff}charge_limit = 80\r\n",Key::Battery),Some(80));
+    }
+    #[test]
+    #[ignore="Changes the real fan mode and keyboard light, then restores them"]
+    fn service_restores_the_saved_firmware_settings(){
+        let original=(device::fan_mode().unwrap(),device::light_level().unwrap());
+        let config=path().unwrap(); // beside the test executable
+        store(&config,"fan_mode = \"quiet\"\nkeyboard_light = 2\n").unwrap();
+        // What the firmware might hold after a restart.
+        device::set_fan_mode(0).unwrap();
+        device::set_light(0).unwrap();
+        let result=restore_firmware();
+        let restored=(device::fan_mode(),device::light_level());
+        let cleanup=(device::set_fan_mode(original.0),device::set_light(original.1));
+        std::fs::remove_file(config).unwrap();
+        assert_eq!(result,Ok(()));
+        assert_eq!(restored,(Ok(1),Ok(2)));
+        assert_eq!(cleanup,(Ok(()),Ok(())));
     }
     #[test] fn shared_file_is_created_once_and_rewritten_in_place(){
         let path=std::env::temp_dir().join(format!("vivofn-config-{}.toml",std::process::id()));

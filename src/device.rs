@@ -447,6 +447,14 @@ fn remember_mode(hint:Layer,mode:Layer)->Result<(),String>{
     std::fs::write(path,data).map_err(|e|e.to_string())
 }
 
+fn send_layer(dev:&Atk,layer:Layer)->Result<(),String>{
+    let ack=dev.io(0x22240c,&[0x53564544,8,FN_MODE,layer.command()],64)?;
+    if ack!=1 {return Err(format!("Firmware rejected Fn mode ({ack:#x})"));}
+    Ok(())
+}
+// For the service, which has no user session to remember the choice in.
+pub fn set_layer(layer:Layer)->Result<(),String>{send_layer(&Atk::open()?,layer)}
+
 #[derive(Default)]
 pub struct FnMode {last:Option<(Layer,Layer)>}
 impl FnMode {
@@ -469,8 +477,7 @@ impl FnMode {
             .or_else(||self.last.filter(|(h,_)|*h==hint).map(|(_,mode)|mode))
             .unwrap_or(hint);
         let next=explicit.unwrap_or_else(||previous.opposite());
-        let ack=dev.io(0x22240c,&[0x53564544,8,FN_MODE,next.command()],64)?;
-        if ack!=1 {return Err(format!("Firmware rejected Fn mode ({ack:#x})"));}
+        send_layer(&dev,next)?;
         self.last=Some((hint,next));
         crate::state::save(crate::state::Key::Fn,next.command());
         if let Err(e)=remember_mode(hint,next) {
