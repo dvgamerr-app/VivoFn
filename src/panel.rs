@@ -5,7 +5,7 @@ use std::{cell::{Cell,RefCell},io,ptr::{null,null_mut}};
 
 #[repr(C)]
 #[derive(Default,Clone,Copy)]
-struct Rect {l:i32,t:i32,r:i32,b:i32}
+pub struct Rect {pub l:i32,pub t:i32,pub r:i32,pub b:i32}
 #[repr(C)]
 struct Class {
     style:u32,proc:unsafe extern "system" fn(Handle,u32,usize,isize)->isize,extra:[i32;2],
@@ -106,12 +106,7 @@ thread_local! {static VIEW:View=View::default();}
 
 pub fn create(quit_on_hide:bool)->Result<(),String>{
     unsafe {
-        // Only this thread's later windows become DPI aware. The OSD stays as is.
-        SetThreadDpiAwarenessContext(-4);
-        let name=wide("VivoFnPanel");
-        let class=Class{style:0,proc:window_proc,extra:[0;2],instance:null_mut(),icon:null_mut(),
-            cursor:LoadCursorW(null_mut(),32512),brush:null_mut(),menu:null(),name:name.as_ptr()};
-        if RegisterClassW(&class)==0 {return Err(io::Error::last_os_error().to_string());}
+        let name=register("VivoFnPanel",window_proc)?;
         // WS_EX_TOPMOST | WS_EX_TOOLWINDOW, WS_POPUP
         let hwnd=CreateWindowExW(0x88,name.as_ptr(),wide("VivoFn").as_ptr(),0x80000000,
             0,0,WIDTH,HEIGHT,null_mut(),null_mut(),null_mut(),null_mut());
@@ -122,7 +117,27 @@ pub fn create(quit_on_hide:bool)->Result<(),String>{
     Ok(())
 }
 
-unsafe fn round_corners(hwnd:Handle){
+type Proc=unsafe extern "system" fn(Handle,u32,usize,isize)->isize;
+pub unsafe fn register(name:&str,proc:Proc)->Result<Vec<u16>,String>{
+    // Windows that this thread creates from now on are DPI aware.
+    SetThreadDpiAwarenessContext(-4);
+    let name=wide(name);
+    let class=Class{style:0,proc,extra:[0;2],instance:null_mut(),icon:null_mut(),
+        cursor:LoadCursorW(null_mut(),32512),brush:null_mut(),menu:null(),name:name.as_ptr()};
+    if RegisterClassW(&class)==0 {return Err(io::Error::last_os_error().to_string());}
+    Ok(name)
+}
+// Moves the window to the monitor in use. Returns its work area and DPI.
+pub unsafe fn place(hwnd:Handle)->Option<(Rect,u32)>{
+    let mut m=Monitor{size:std::mem::size_of::<Monitor>() as u32,..Default::default()};
+    if GetMonitorInfoW(MonitorFromWindow(GetForegroundWindow(),1),&mut m)==0 {return None;}
+    // Move first: the DPI belongs to the monitor that the window is on.
+    SetWindowPos(hwnd,-1,m.work.l,m.work.t,0,0,0x11);
+    Some((m.work,GetDpiForWindow(hwnd)))
+}
+pub unsafe fn redraw(hwnd:Handle){InvalidateRect(hwnd,null(),0);}
+
+pub unsafe fn round_corners(hwnd:Handle){
     let dll=LoadLibraryExW(wide("dwmapi.dll").as_ptr(),null_mut(),0x800);
     if dll.is_null() {return;}
     let set=GetProcAddress(dll,c"DwmSetWindowAttribute".as_ptr());
@@ -150,15 +165,10 @@ fn show(v:&View)->Result<(),String>{
     v.chosen[BATTERY].set(state::load(Key::Battery));
     refresh(v);
     unsafe {
-        let mut m=Monitor{size:std::mem::size_of::<Monitor>() as u32,..Default::default()};
-        if GetMonitorInfoW(MonitorFromWindow(GetForegroundWindow(),1),&mut m)==0 {
-            return Err(io::Error::last_os_error().to_string());
-        }
-        // Move first: the DPI belongs to the monitor that the window is on.
-        SetWindowPos(hwnd,-1,m.work.l,m.work.t,0,0,0x11);
-        let px=|n:i32|n*GetDpiForWindow(hwnd) as i32/96;
+        let (work,dpi)=place(hwnd).ok_or_else(||io::Error::last_os_error().to_string())?;
+        let px=|n:i32|n*dpi as i32/96;
         let (w,h,gap)=(px(WIDTH),px(HEIGHT),px(12));
-        SetWindowPos(hwnd,-1,m.work.r-w-gap,m.work.b-h-gap,w,h,0x10);
+        SetWindowPos(hwnd,-1,work.r-w-gap,work.b-h-gap,w,h,0x10);
         ShowWindow(hwnd,5);
         device::claim_input();
         SetForegroundWindow(hwnd);
@@ -306,24 +316,60 @@ fn hint(battery:Option<u32>)->&'static str{
 }
 
 unsafe fn paint(v:&View,hwnd:Handle){
+    let dpi=GetDpiForWindow(hwnd);
+    paint_window(hwnd,|pixels,w,dc|{draw_shapes(v,pixels,w,dpi);draw_text(v,dc,dpi);});
+}
+pub unsafe fn paint_message(hwnd:Handle,text:&str,failed:bool){
+    let dpi=GetDpiForWindow(hwnd);
+    paint_window(hwnd,|pixels,w,dc|draw_message(pixels,w,dc,dpi,text,failed));
+}
+unsafe fn draw_message(pixels:&mut [u32],w:i32,dc:Handle,dpi:u32,text:&str,failed:bool){
+    pixels.fill(BACK);
+    let font=font(16,700,dpi);
+    let original=SelectObject(dc,font);
+    SetBkMode(dc,1);
+    SetTextColor(dc,colorref(if failed {WARN} else {TEXT}));
+    let mut area=Rect{l:0,t:0,r:w,b:pixels.len() as i32/w.max(1)};
+    DrawTextW(dc,wide(text).as_ptr(),-1,&mut area,0x8825); // as in draw_text, centered
+    SelectObject(dc,original);
+    DeleteObject(font);
+}
+pub fn text_width(text:&str,dpi:u32)->i32{
+    unsafe {
+        let dc=CreateCompatibleDC(null_mut());
+        let font=font(16,700,dpi);
+        let original=SelectObject(dc,font);
+        let mut area=Rect::default();
+        DrawTextW(dc,wide(text).as_ptr(),-1,&mut area,0xc20); // CALCRECT, SINGLELINE, NOPREFIX
+        SelectObject(dc,original);
+        DeleteObject(font);
+        DeleteDC(dc);
+        area.r
+    }
+}
+unsafe fn font(size:i32,weight:i32,dpi:u32)->Handle{
+    CreateFontW(-size*dpi as i32/96,0,0,0,weight,0,0,0,1,0,0,5,0,wide("Leelawadee UI").as_ptr())
+}
+fn colorref(rgb:u32)->u32 {(rgb&0xff)<<16|rgb&0xff00|rgb>>16} // COLORREF is BGR
+
+unsafe fn paint_window(hwnd:Handle,draw:impl FnOnce(&mut [u32],i32,Handle)){
     let mut p:Paint=std::mem::zeroed();
     let screen=BeginPaint(hwnd,&mut p);
     let mut client=Rect::default();
     GetClientRect(hwnd,&mut client);
     let (w,h)=(client.r,client.b);
-    render(v,screen,w,h,GetDpiForWindow(hwnd),|dc,_|{BitBlt(screen,0,0,w,h,dc,0,0,0xcc0020);});
+    render(screen,w,h,draw,|dc,_|{BitBlt(screen,0,0,w,h,dc,0,0,0xcc0020);});
     EndPaint(hwnd,&p);
 }
-unsafe fn render(v:&View,screen:Handle,w:i32,h:i32,dpi:u32,done:impl FnOnce(Handle,*const u32)){
+unsafe fn render(screen:Handle,w:i32,h:i32,draw:impl FnOnce(&mut [u32],i32,Handle),done:impl FnOnce(Handle,*const u32)){
     let info=Bitmap{size:40,w,h:-h,planes:1,bits:32,compression:0,bytes:0,ppm:[0;2],used:0,important:0,palette:0};
     let dc=CreateCompatibleDC(screen);
     let mut bits=null_mut();
     let bitmap=CreateDIBSection(dc,&info,0,&mut bits,null_mut(),0);
     if !bitmap.is_null() && !bits.is_null() {
         let previous=SelectObject(dc,bitmap);
-        // GDI writes to this memory only in draw_text, after the shapes.
-        draw_shapes(v,std::slice::from_raw_parts_mut(bits,(w*h) as usize),w,dpi);
-        draw_text(v,dc,dpi);
+        // GDI writes text to the same memory, always after the shapes.
+        draw(std::slice::from_raw_parts_mut(bits,(w*h) as usize),w,dc);
         done(dc,bits);
         SelectObject(dc,previous);
         DeleteObject(bitmap);
@@ -364,14 +410,12 @@ fn draw_shapes(v:&View,pixels:&mut [u32],stride:i32,dpi:u32){
 }
 
 unsafe fn draw_text(v:&View,dc:Handle,dpi:u32){
-    let font=|size:i32,weight:i32|CreateFontW(-size*dpi as i32/96,0,0,0,weight,0,0,0,1,0,0,5,0,
-        wide("Leelawadee UI").as_ptr());
-    let (bold,normal)=(font(16,700),font(14,400));
+    let (bold,normal)=(font(16,700,dpi),font(14,400,dpi));
     let original=SelectObject(dc,bold);
     SetBkMode(dc,1);
     let write=|text:&str,area:Rect,align:u32,font:Handle,color:u32|{
         SelectObject(dc,font);
-        SetTextColor(dc,(color&0xff)<<16|color&0xff00|color>>16); // COLORREF is BGR
+        SetTextColor(dc,colorref(color));
         let mut r=scale(area,dpi);
         // VCENTER | SINGLELINE | NOPREFIX | END_ELLIPSIS
         DrawTextW(dc,wide(text).as_ptr(),-1,&mut r,align|0x8824);
@@ -397,6 +441,21 @@ unsafe fn draw_text(v:&View,dc:Handle,dpi:u32){
     SelectObject(dc,original);
     DeleteObject(bold);
     DeleteObject(normal);
+}
+
+#[cfg(test)]
+unsafe fn save(name:&str,w:i32,h:i32,draw:impl FnOnce(&mut [u32],i32,Handle)){
+    render(null_mut(),w,h,draw,|_,bits|{
+        let size=(w*h*4) as u32;
+        let mut file=b"BM".to_vec();
+        for n in [54+size,0,54,40,w as u32,-h as u32,1|32<<16,0,size,0,0,0,0] {file.extend(n.to_le_bytes());}
+        file.extend(std::slice::from_raw_parts(bits.cast::<u8>(),size as usize));
+        std::fs::write(std::env::current_exe().unwrap().with_file_name(name),file).unwrap();
+    });
+}
+#[cfg(test)]
+pub unsafe fn save_message(name:&str,w:i32,h:i32,dpi:u32,text:&str,failed:bool){
+    save(name,w,h,|pixels,w,dc|draw_message(pixels,w,dc,dpi,text,failed));
 }
 
 #[cfg(test)]
@@ -439,7 +498,6 @@ mod tests {
         #[link(name="user32")]
         extern "system" {fn SendMessageW(h:Handle,msg:u32,w:usize,l:isize)->isize;}
         // config.toml and the images land beside the test executable.
-        let dir=std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
         let original=device::fan_mode().unwrap();
         create(false).unwrap();
         VIEW.with(|v|unsafe{
@@ -448,13 +506,9 @@ mod tests {
             let click=|x:i32,y:i32|{SendMessageW(hwnd,0x201,1,((y*dpi/96)<<16|(x*dpi/96)) as isize);};
             let key=|code:usize|{SendMessageW(hwnd,0x100,code,0);};
             let shot=|name:&str|{
-                let (w,h)=(WIDTH*dpi/96,HEIGHT*dpi/96);
-                render(v,null_mut(),w,h,dpi as u32,|_,bits|{
-                    let size=(w*h*4) as u32;
-                    let mut file=b"BM".to_vec();
-                    for n in [54+size,0,54,40,w as u32,-h as u32,1|32<<16,0,size,0,0,0,0] {file.extend(n.to_le_bytes());}
-                    file.extend(std::slice::from_raw_parts(bits.cast::<u8>(),size as usize));
-                    std::fs::write(dir.join(name),file).unwrap();
+                save(name,WIDTH*dpi/96,HEIGHT*dpi/96,|pixels,w,dc|{
+                    draw_shapes(v,pixels,w,dpi as u32);
+                    draw_text(v,dc,dpi as u32);
                 });
             };
             refresh(v);

@@ -3,6 +3,7 @@ mod service;
 mod upgrade;
 mod com;
 mod device;
+mod osd;
 mod panel;
 mod privacy;
 mod state;
@@ -23,13 +24,7 @@ extern "system" {
     fn GetMessageW(msg:*mut Msg,h:Handle,min:u32,max:u32)->i32;
     fn DispatchMessageW(msg:*const Msg)->isize;
     fn PostThreadMessageW(id:u32,msg:u32,w:usize,l:isize)->i32;
-    fn CreateWindowExW(ex:u32,class:*const u16,title:*const u16,style:u32,
-        x:i32,y:i32,w:i32,h:i32,parent:Handle,menu:Handle,instance:Handle,param:Handle)->Handle;
-    fn GetSystemMetrics(index:i32)->i32;
-    fn ShowWindow(hwnd:Handle,cmd:i32)->i32;
-    fn SetWindowTextW(hwnd:Handle,title:*const u16)->i32;
     fn SetTimer(hwnd:Handle,id:usize,ms:u32,proc:Handle)->usize;
-    fn KillTimer(hwnd:Handle,id:usize)->i32;
 }
 #[link(name="kernel32")]
 extern "system" {
@@ -102,20 +97,23 @@ fn last_result()->String{
     diagnostic_path().and_then(|path|std::fs::read_to_string(path).ok())
         .unwrap_or_default().chars().take(240).collect()
 }
-fn show_result(osd:Handle, a:Action, result:Result<String,String>, agent:bool) {
-    let label=result.unwrap_or_else(|e|{
-        println!("{a:?}: {e}");
-        format!("{a:?}: {e}")
-    });
-    if agent {diagnostic(&label);}
-    println!("{label}");
-    if !osd.is_null(){
-        unsafe {
-            SetWindowTextW(osd,wide(&label).as_ptr());
-            ShowWindow(osd,4);
-            SetTimer(osd,1,1450,null_mut());
-        }
-    }
+// Show only errors that the user can act on. The rest go to last-action.txt.
+fn failure(action:Action,error:&str)->String{
+    let name=match action {
+        Pad=>"ทัชแพด",Light=>"ไฟคีย์บอร์ด",Mic=>"ไมค์",Camera=>"กล้อง",
+        Settings=>"แผงตั้งค่า",FnLock=>"แถวปุ่มบน",
+    };
+    let clear=[device::HELD_KEYS,privacy::CANCELLED].contains(&error);
+    format!("{name}: {}",if clear {error} else {"เปลี่ยนไม่สำเร็จ"})
+}
+fn show_result(a:Action, result:Result<String,String>, agent:bool) {
+    let (label,detail)=match &result {
+        Ok(text)=>(text.clone(),text.clone()),
+        Err(e)=>(failure(a,e),format!("{a:?}: {e}")),
+    };
+    if agent {diagnostic(&detail);}
+    println!("{detail}");
+    osd::show(&label,result.is_err());
 }
 
 const EVENT:u32=0x8001;
@@ -152,13 +150,6 @@ fn watch(tid:u32,agent:bool) {
     }
 }
 
-unsafe fn popup()->Handle{
-    let n=null_mut();
-    // A non-activating, topmost STATIC window. Never steal focus from typing.
-    CreateWindowExW(0x08000088,wide("STATIC").as_ptr(),wide("").as_ptr(),
-        0x80800201,(GetSystemMetrics(0)-320)/2,GetSystemMetrics(1)-166,
-        320,52,n,n,n,n)
-}
 
 fn run(probe:bool,agent:bool)->Result<(),String>{
     let n=null_mut();
@@ -172,7 +163,6 @@ fn run(probe:bool,agent:bool)->Result<(),String>{
     unsafe{PeekMessageW(&mut msg,n,0,0,0);}
     let tid=unsafe{GetCurrentThreadId()};
     let mut last:Option<(Action,Instant)>=None;
-    let osd=if probe {n} else {unsafe{popup()}};
     if probe {
         println!("Probe only. Press Fn keys. No actions will run.");
     } else {
@@ -186,6 +176,7 @@ fn run(probe:bool,agent:bool)->Result<(),String>{
     }
     println!("Minimize to keep running. Close this window to stop.");
     if !probe {
+        if let Err(e)=osd::create() {println!("Hotkey messages: {e}");}
         if let Err(e)=panel::create(false) {println!("Settings panel: {e}");}
     }
     let mut modes=device::FnMode::default();
@@ -234,15 +225,11 @@ fn run(probe:bool,agent:bool)->Result<(),String>{
                     let result=camera_job.take().unwrap().join()
                         .unwrap_or_else(|_|Err("Camera worker stopped".into()));
                     leds.refresh(false,true);
-                    show_result(osd,Camera,result,agent);
+                    show_result(Camera,result,agent);
                     last=Some((Camera,Instant::now()));
                 } else {
                     leds.refresh(camera_job.is_some(),false);
                 }
-                None
-            }
-            WM_TIMER if !osd.is_null() && msg.hwnd==osd as usize && msg.wparam==1=>{
-                unsafe {KillTimer(osd,1); ShowWindow(osd,0);}
                 None
             }
             _=>{unsafe{DispatchMessageW(&msg);} None}
@@ -267,7 +254,7 @@ fn run(probe:bool,agent:bool)->Result<(),String>{
         }
         if a==Settings && result.is_ok() {continue;} // the panel is its own feedback
         if a==Mic {leds.refresh(camera_job.is_some(),true);}
-        show_result(osd,a,result,agent);
+        show_result(a,result,agent);
     }
 }
 
@@ -302,14 +289,14 @@ fn main(){
         std::process::exit(if service::connected() && service::running_pid().is_some(){0}else{3});
     }
     if mode.as_deref()==Some("--info"){
-        let service=match service::running_pid(){Some(id)=>format!("Running (PID {id})"),None=>"Stopped or unavailable".into()};
-        let link=if service::connected(){"Connected"}else{"Disconnected"};
-        let mut lines=vec![format!("VivoFn service: {service}"),format!("Desktop agent: {link}"),String::new()];
+        let service=match service::running_pid(){Some(id)=>format!("ทำงานอยู่ (PID {id})"),None=>"หยุดหรือไม่พร้อมใช้".into()};
+        let link=if service::connected(){"เชื่อมต่อแล้ว"}else{"ไม่ได้เชื่อมต่อ"};
+        let mut lines=vec![format!("Service: {service}"),format!("ตัวรับปุ่มลัด: {link}"),String::new()];
         for item in [device::FnMode::describe(),device::pad(false),device::light(false),com::mic(false),privacy::camera_disabled().map(privacy::camera_text)]{
             lines.push(item.unwrap_or_else(|e|e));
         }
-        lines.push(last_result());
-        lines.push("\nFn+Esc   Switch function key mode\nF6   Touchpad       F7   Keyboard light\nF9   Microphone    F10   Camera\nF12   Fan and battery settings".into());
+        lines.push(format!("\nล่าสุด: {}",last_result()));
+        lines.push("\nFn+Esc   สลับปุ่มลัดกับ F1–F12\nF6   ทัชแพด\nF7   ไฟคีย์บอร์ด\nF9   ไมค์\nF10   กล้อง\nF12   ตั้งค่าพัดลมและแบต".into());
         unsafe{MessageBoxW(null_mut(),wide(&lines.join("\n")).as_ptr(),wide(concat!("VivoFn ",env!("CARGO_PKG_VERSION"))).as_ptr(),0x40);}
         return;
     }

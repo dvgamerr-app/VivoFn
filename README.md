@@ -7,7 +7,7 @@ VivoFn brings the special keys on the ASUS Vivobook Pro 15 K6500ZE back to Windo
 1. ปิด VivoFn รุ่นพกพา ถ้าเปิดอยู่ แล้วดาวน์โหลด [VivoFn-Setup-x64.msi](https://github.com/dvgamerr-app/VivoFn/releases/latest/download/VivoFn-Setup-x64.msi)
 2. ตรวจสอบ [SHA-256](https://github.com/dvgamerr-app/VivoFn/releases/latest/download/SHA256SUMS) ดับเบิลคลิกไฟล์ .msi และยืนยันสิทธิ์ผู้ดูแลระบบเฉพาะเมื่อต้องการติดตั้ง แพ็กเกจนี้ยังไม่ได้เซ็นด้วยใบรับรองผู้เผยแพร่
 3. หาก Windows เตือนว่า VivoFn กำลังใช้งานไฟล์อยู่ระหว่างอัปเดต ให้เลือก **Ignore** หรือ **Continue** หากมี ตัวติดตั้งจะหยุด service ก่อนเปลี่ยนไฟล์ และรอให้ตัวรับปุ่มเดิมออก
-4. ในเมนู Start เปิด **VivoFn Status** เพื่อตรวจว่า service ขึ้น Running และ Desktop agent ขึ้น Connected หากยังไม่เชื่อมต่อให้เปิด **VivoFn** ในเมนู Start หรือออกจากระบบแล้วเข้าใหม่
+4. ในเมนู Start เปิด **VivoFn Status** เพื่อตรวจว่า Service ขึ้น "ทำงานอยู่" และตัวรับปุ่มลัดขึ้น "เชื่อมต่อแล้ว" หากยังไม่เชื่อมต่อให้เปิด **VivoFn** ในเมนู Start หรือออกจากระบบแล้วเข้าใหม่
 
 ตัวติดตั้งตรวจ BaseBoardProduct รุ่น K6500ZE และติดตั้งลง Program Files ต้องมีไดรเวอร์ ATKACPI เดิม ใช้ Windows 11 รุ่น 24H2 ขึ้นไปสำหรับฟังก์ชันทัชแพด ไม่ต้องลง Rust บนเครื่องที่ใช้งาน
 
@@ -57,7 +57,7 @@ F9 มีผลเฉพาะอุปกรณ์ไมค์เริ่ม�
 ## Service and desktop agent
 
 - Windows starts **VivoFn Hotkeys** (service name `VivoFn`) automatically as LocalSystem. It initializes the ATK interface and restores the firmware settings from `config.toml` at boot and after resume, before anyone signs in. Hotkeys work after sign-in. It retries if the driver is still loading.
-- Windows starts the desktop agent at sign-in via the machine Run key. It listens directly for `AsusAtkWmiEvent` with an ATKACPI fallback. The active console session handles the hotkeys, touchpad, LEDs and on-screen feedback. **Connected** indicates an open firmware subscription. VivoFn Status shows the most recent action or listener error from `%LOCALAPPDATA%\VivoFn\last-action.txt`. This file is overwritten on startup and after each action.
+- Windows starts the desktop agent at sign-in via the machine Run key. It listens directly for `AsusAtkWmiEvent` with an ATKACPI fallback. The active console session handles the hotkeys, touchpad, LEDs and on-screen feedback. **เชื่อมต่อแล้ว** (connected) in VivoFn Status indicates an open firmware subscription. VivoFn Status shows the most recent action or listener error from `%LOCALAPPDATA%\VivoFn\last-action.txt`. This file is overwritten on startup and after each action.
 - Updates stop the service through ServiceControl before removing the old MSI. The agent monitors the service and exits when it stops. After verifying that the service stopped, the installer waits up to two seconds for each remaining desktop listener, then ends only a stuck instance at the installed Program Files path. This covers the disconnected 0.6.1 agent. Portable copies are left alone.
 - Windows Installer writes diagnostic logs to `%TEMP%\MSI*.LOG`. After a manual service restart, relaunch VivoFn from Start.
 - Uninstall **VivoFn** through Settings → Apps → Installed apps. Windows Installer removes the service, Run entry, shortcuts and program file. Previous portable builds and your last device settings are retained.
@@ -74,11 +74,11 @@ The ignored tests change real hardware: the keyboard light, touchpad or fan mode
 
 ## Publish a release
 
-Update the version in `Cargo.toml`, refresh `Cargo.lock` with `cargo check --offline`, and commit both files. Use a stable numeric version such as `0.7.1`. The release workflow checks that the tag matches the crate version. The MSI ProductCode is derived from that version and the UpgradeCode stays fixed.
+Update the version in `Cargo.toml`, refresh `Cargo.lock` with `cargo check --offline`, and commit both files. Use a stable numeric version such as `0.7.2`. The release workflow checks that the tag matches the crate version. The MSI ProductCode is derived from that version and the UpgradeCode stays fixed.
 
 ```powershell
-git tag -a v0.7.1 -m "VivoFn 0.7.1"
-git push --atomic origin main refs/tags/v0.7.1
+git tag -a v0.7.2 -m "VivoFn 0.7.2"
+git push --atomic origin main refs/tags/v0.7.2
 ```
 
 [GitHub Actions](https://github.com/dvgamerr-app/VivoFn/actions/workflows/release.yml) builds the Windows x64 MSI and checks its contents. [git-cliff](https://git-cliff.org/) uses `cliff.toml` and the complete Git history to generate notes for this tag and a [full changelog](https://github.com/dvgamerr-app/VivoFn/releases/latest/download/CHANGELOG.md). Each [GitHub Release](https://github.com/dvgamerr-app/VivoFn/releases) includes the installer, `SHA256SUMS` and `CHANGELOG.md`. Use descriptive commit subjects because each one appears in the release notes.

@@ -64,8 +64,9 @@ impl Drop for Obj {
 // Method indices include the three IUnknown slots. All interfaces stay on
 // the thread where CoInitializeEx ran and are released before CoUninitialize.
 pub fn mic(toggle:bool)->ResultOf<String>{
-    mic_state(toggle).map(|muted| if muted {"Default mic  MUTED"} else {"Default mic  UNMUTED"}.into())
+    mic_state(toggle).map(|muted|mic_text(muted).into())
 }
+pub fn mic_text(muted:bool)->&'static str {if muted {"ไมค์: ปิดเสียง"} else {"ไมค์: เปิด"}}
 pub fn mic_state(toggle:bool)->ResultOf<bool>{
     mic_endpoint(|muted|muted!=toggle).map(|(_,muted)|muted)
 }

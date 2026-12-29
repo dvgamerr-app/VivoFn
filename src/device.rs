@@ -54,7 +54,10 @@ pub fn light(toggle:bool) -> Result<String,String> {
         level=(level+1)%4;
         write_light(&dev,level)?;
     }
-    Ok(format!("Keyboard light  {level} / 3"))
+    Ok(light_text(level))
+}
+pub fn light_text(level:u32)->String{
+    if level==0 {"ไฟคีย์บอร์ด: ปิด".into()} else {format!("ไฟคีย์บอร์ด: ระดับ {level}/3")}
 }
 fn write_light(dev:&Atk,next:u32)->Result<(),String>{
     let result=dev.io(0x22240c,&[0x53564544,8,0x50021,0x80|next],64)?;
@@ -172,12 +175,13 @@ fn read_pad()->Result<(bool,bool),String>{
     Ok((enabled,suppressed))
 }
 
+pub const HELD_KEYS:&str="ปล่อยปุ่ม Ctrl, Alt, Shift และ Win แล้วลองใหม่";
 fn wait_modifiers()->Result<(),String>{
     // The fallback Ctrl+Alt+T must be released before Windows sees Ctrl+Win+F24.
     let start=std::time::Instant::now();
     while [0x10,0x11,0x12,0x5b,0x5c,0x87].iter().any(|&vk|unsafe{GetAsyncKeyState(vk)<0}){
         if start.elapsed()>=std::time::Duration::from_secs(2){
-            return Err("Release Ctrl, Alt, Shift and Win, then retry".into());
+            return Err(HELD_KEYS.into());
         }
         std::thread::sleep(std::time::Duration::from_millis(15));
     }
@@ -217,11 +221,14 @@ pub fn pad(toggle:bool)->Result<String,String> {
             }
         }
     }
-    Ok(match state {
-        (false,_)=>"Touchpad  OFF",
-        (true,true)=>"Touchpad  ON (mouse connected)",
-        (true,false)=>"Touchpad  ON"
-    }.into())
+    Ok(pad_text(state).into())
+}
+pub fn pad_text(state:(bool,bool))->&'static str{
+    match state {
+        (false,_)=>"ทัชแพด: ปิด",
+        (true,true)=>"ทัชแพด: เปิด (พักไว้ขณะต่อเมาส์)",
+        (true,false)=>"ทัชแพด: เปิด"
+    }
 }
 
 pub fn pad_enabled()->Result<bool,String>{read_pad().map(|(enabled,_)|enabled)}
@@ -392,8 +399,8 @@ pub enum Layer {Hotkeys,Function}
 impl Layer {
     pub fn label(self)->&'static str {
         match self {
-            Self::Hotkeys=>"Fn Lock ON  -  Hotkeys first",
-            Self::Function=>"Fn Lock OFF  -  F1-F12 first"
+            Self::Hotkeys=>"แถวปุ่มบน: ปุ่มลัด",
+            Self::Function=>"แถวปุ่มบน: F1–F12"
         }
     }
     fn opposite(self)->Self {
@@ -465,8 +472,8 @@ impl FnMode {
     pub fn describe()->Result<String,String>{
         let hint=Self::hint(&Atk::open()?)?;
         Ok(match session_mode(hint) {
-            Some(m)=>format!("Last Fn selection: {}",m.label()),
-            None=>format!("Fn mode: firmware controlled (hint: {})",hint.label()),
+            Some(m)=>m.label().into(),
+            None=>format!("{} (ค่าจากเครื่อง)",hint.label()),
         })
     }
 

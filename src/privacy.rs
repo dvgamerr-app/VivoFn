@@ -113,7 +113,7 @@ fn switch_camera(turn_off:bool)->Result<u32,String>{
     info.show=0;
     if unsafe{ShellExecuteExW(&mut info)}==0 {
         let e=io::Error::last_os_error();
-        return Err(if e.raw_os_error()==Some(1223){"Camera change cancelled".into()}else{e.to_string()});
+        return Err(if e.raw_os_error()==Some(1223){CANCELLED.into()}else{e.to_string()});
     }
     if info.process.is_null(){return Err("Windows returned no camera process handle".into());}
     let mut code=0;
@@ -124,8 +124,9 @@ fn switch_camera(turn_off:bool)->Result<u32,String>{
     Ok(code)
 }
 
+pub const CANCELLED:&str="ยกเลิกแล้ว";
 pub fn camera_text(off:bool)->String{
-    if off {"Integrated camera  DISABLED"}else{"Integrated camera  ENABLED"}.into()
+    if off {"กล้อง: ปิด"}else{"กล้อง: เปิด"}.into()
 }
 
 pub fn toggle_camera()->Result<String,String>{
