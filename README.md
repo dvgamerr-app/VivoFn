@@ -74,11 +74,11 @@ The ignored tests change real hardware: the keyboard light, touchpad or fan mode
 
 ## Publish a release
 
-Update the version in `Cargo.toml`, refresh `Cargo.lock` with `cargo check --offline`, and commit both files. Use a stable numeric version such as `0.7.2`. The release workflow checks that the tag matches the crate version. The MSI ProductCode is derived from that version and the UpgradeCode stays fixed.
+Update the version in `Cargo.toml`, refresh `Cargo.lock` with `cargo check --offline`, and commit both files. Use a stable numeric version such as `1.0.0`. The release workflow checks that the tag matches the crate version. The MSI ProductCode is derived from that version and the UpgradeCode stays fixed.
 
 ```powershell
-git tag -a v0.7.2 -m "VivoFn 0.7.2"
-git push --atomic origin main refs/tags/v0.7.2
+git tag -a v1.0.0 -m "VivoFn 1.0.0"
+git push --atomic origin main refs/tags/v1.0.0
 ```
 
 [GitHub Actions](https://github.com/dvgamerr-app/VivoFn/actions/workflows/release.yml) builds the Windows x64 MSI and checks its contents. [git-cliff](https://git-cliff.org/) uses `cliff.toml` and the complete Git history to generate notes for this tag and a [full changelog](https://github.com/dvgamerr-app/VivoFn/releases/latest/download/CHANGELOG.md). Each [GitHub Release](https://github.com/dvgamerr-app/VivoFn/releases) includes the installer, `SHA256SUMS` and `CHANGELOG.md`. Use descriptive commit subjects because each one appears in the release notes.
